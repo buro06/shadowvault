@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"net"
 	"os"
@@ -134,8 +135,11 @@ func TestCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sv(3, "second.txt: ", "backup", src)
+	sv(0, "2 files", "backup", src) // read from a shadow copy
 	windows.CloseHandle(h)
+
+	makeUnsupported(t, filepath.Join(src, "second.txt"))
+	sv(3, "second.txt: ", "backup", src)
 	sv(0, "[1 skipped]", "snapshots")
 	sv(0, "second.txt: ", "snapshots", "-skipped")
 
@@ -150,6 +154,34 @@ func TestCommands(t *testing.T) {
 
 	env = append(env, "SHADOWVAULT_PASSWORD=wrong")
 	sv(1, "wrong repository password", "snapshots")
+}
+
+// makeUnsupported marks a file as belonging to an unknown storage driver, which
+// backups cannot save.
+func makeUnsupported(t *testing.T, name string) {
+	t.Helper()
+
+	p, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h, err := windows.CreateFile(p, windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h)
+
+	// REPARSE_GUID_DATA_BUFFER: tag, data length, reserved, owner's GUID, data.
+	buf := make([]byte, 28)
+	binary.LittleEndian.PutUint32(buf, 0x123)
+	binary.LittleEndian.PutUint16(buf[4:], 4)
+	rand.Read(buf[8:24])
+
+	var n uint32
+	if err := windows.DeviceIoControl(h, windows.FSCTL_SET_REPARSE_POINT, &buf[0], uint32(len(buf)), nil, 0, &n, nil); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func removeRemote(t *testing.T, host, dir string) {

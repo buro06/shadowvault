@@ -18,7 +18,7 @@ import (
 )
 
 // ErrUnsupportedReparse means the item is a reparse point other than a
-// junction, mount point or symbolic link.
+// junction, mount point, symbolic link or app alias.
 var ErrUnsupportedReparse = errors.New("unsupported reparse point")
 
 const (
@@ -30,8 +30,9 @@ const (
 	shareAll    = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
 	openItself  = windows.FILE_FLAG_BACKUP_SEMANTICS | windows.FILE_FLAG_OPEN_REPARSE_POINT
 	maxReparse  = 16 << 10
-	daclInherit = 0x0100 // SE_DACL_AUTO_INHERIT_REQ
-	daclAuto    = 0x0400 // SE_DACL_AUTO_INHERITED
+	daclInherit = 0x0100     // SE_DACL_AUTO_INHERIT_REQ
+	daclAuto    = 0x0400     // SE_DACL_AUTO_INHERITED
+	tagAppAlias = 0x8000001B // IO_REPARSE_TAG_APPEXECLINK, used by Store apps
 )
 
 // Record is the metadata of one file, directory or link. It is stored in
@@ -62,7 +63,7 @@ type basicInfo struct {
 var (
 	enableOnce  sync.Once
 	procGetSec  = windows.NewLazySystemDLL("advapi32.dll").NewProc("GetKernelObjectSecurity")
-	reparseTags = map[uint32]bool{windows.IO_REPARSE_TAG_MOUNT_POINT: true, windows.IO_REPARSE_TAG_SYMLINK: true}
+	reparseTags = map[uint32]bool{windows.IO_REPARSE_TAG_MOUNT_POINT: true, windows.IO_REPARSE_TAG_SYMLINK: true, tagAppAlias: true}
 )
 
 // EnablePrivileges turns on the backup and restore privileges, which let an
@@ -139,6 +140,69 @@ func Capture(path string) (Record, error) {
 	}
 
 	return r, nil
+}
+
+// Version holds what Windows records when a file changes. If all of it is the
+// same as before, so are the contents.
+type Version struct {
+	Modified, Changed int64
+	// Journal is the position of the file's latest entry in the drive's change
+	// journal, or 0 if the drive has none. It is the only field that moves when
+	// a program changes a file through memory and keeps it open.
+	Journal int64
+}
+
+// ReadVersion returns the file's current version.
+func ReadVersion(path string) (Version, error) {
+	h, err := open(path, windows.FILE_READ_ATTRIBUTES, windows.OPEN_EXISTING, openItself)
+	if err != nil {
+		return Version{}, err
+	}
+	defer windows.CloseHandle(h) //nolint:errcheck
+
+	var info basicInfo
+	if err := windows.GetFileInformationByHandleEx(h, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+		return Version{}, err
+	}
+
+	v := Version{Modified: info.Written, Changed: info.Changed}
+
+	const (
+		readFileUSNData = 0x900EB // FSCTL_READ_FILE_USN_DATA
+		usnOffset       = 24      // of Usn in USN_RECORD_V2
+	)
+
+	var n uint32
+
+	buf := alignedBuffer(1024) // the record includes the name, of at most 510 bytes
+	if windows.DeviceIoControl(h, readFileUSNData, nil, 0, &buf[0], uint32(len(buf)), &n, nil) == nil && n >= usnOffset+8 {
+		v.Journal = int64(binary.LittleEndian.Uint64(buf[usnOffset:]))
+	}
+
+	return v, nil
+}
+
+// InUse reports whether any program has the file open or mapped into memory. It
+// does not get in those programs' way, and returns false if it cannot tell.
+func InUse(path string) bool {
+	h, err := open(path, windows.FILE_READ_ATTRIBUTES, windows.OPEN_EXISTING, openItself)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(h) //nolint:errcheck
+
+	const processesUsingFile = 47 // FileProcessIdsUsingFileInformation
+
+	var status windows.IO_STATUS_BLOCK
+
+	buf := alignedBuffer(4096) // starts with the number of processes
+
+	err = windows.NtQueryInformationFile(h, &status, &buf[0], uint32(len(buf)), processesUsingFile)
+	if errors.Is(err, windows.STATUS_INFO_LENGTH_MISMATCH) || errors.Is(err, windows.STATUS_BUFFER_OVERFLOW) {
+		return true // more processes than fit
+	}
+
+	return err == nil && binary.LittleEndian.Uint32(buf) > 0
 }
 
 // CaptureLink is Capture for junctions and symbolic links.

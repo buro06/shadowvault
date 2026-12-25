@@ -16,6 +16,8 @@ import (
 	"github.com/kopia/kopia/repo/blob/sftp"
 	"github.com/kopia/kopia/repo/content"
 	"github.com/kopia/kopia/repo/format"
+
+	"shadowvault/internal/vss"
 )
 
 var (
@@ -51,6 +53,9 @@ type Local struct {
 type Repo struct {
 	rep kopia.Repository
 	dir string // holds temporary files; protected like the connection file
+
+	// shadow makes a shadow copy; tests replace it to simulate failures.
+	shadow func(ctx context.Context, path string) (*vss.Shadow, error)
 }
 
 // Create initializes a new, encrypted repository and connects this machine to it.
@@ -128,7 +133,7 @@ func Open(ctx context.Context, local Local, password string) (*Repo, error) {
 		return nil, fmt.Errorf("open repository: %w", translate(err))
 	}
 
-	return &Repo{rep: rep, dir: filepath.Dir(local.ConfigFile)}, nil
+	return &Repo{rep: rep, dir: filepath.Dir(local.ConfigFile), shadow: vss.Create}, nil
 }
 
 // OpenUncached is Open without the local cache, so that everything read comes

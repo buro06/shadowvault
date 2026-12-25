@@ -341,6 +341,10 @@ func backup(ctx context.Context, args []string) error {
 
 		fmt.Printf("Snapshot %s: %d files, %s, %s uploaded in %s\n", s.ID, s.Files, size(s.Bytes), size(s.Uploaded), s.End.Sub(s.Start).Round(time.Second))
 
+		for _, n := range s.Notes {
+			fmt.Println("Note:", n)
+		}
+
 		return printProblems("not fully backed up", s.Problems)
 	})
 }
@@ -382,6 +386,10 @@ func snapshots(ctx context.Context, args []string) error {
 
 			if !*skipped {
 				continue
+			}
+
+			for _, n := range s.Notes {
+				fmt.Println("    Note:", n)
 			}
 
 			for _, p := range s.Problems {

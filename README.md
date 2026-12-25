@@ -26,6 +26,10 @@ Integration tests are skipped unless these are set on the VM:
 | `SHADOWVAULT_TEST_HOSTKEYS` | All of the server's host keys, `;`-separated |
 | `SHADOWVAULT_TEST_DIR` | Absolute, existing folder on the server for test repositories |
 
+They also attach small virtual disks as drives Q, R and S for a while. One test
+takes six minutes, waiting for Windows to clean up after a killed program; add
+`-short` to skip it.
+
 Each test uses its own `run-*` folder there and deletes it afterwards.
 
 ## Use
@@ -51,7 +55,23 @@ reset. Settings are kept in `C:\ProgramData\ShadowVault`; the password is not.
   links. Audit rules (SACLs), EFS encryption, NTFS compression and hard links
   are not kept: a hard-linked file is restored as separate copies.
 - Files that cannot be read are skipped, listed, and make `backup` exit with 3.
-  Files locked by other programs are among them until shadow copies are added.
+- Files are read from a shadow copy, so open and locked files are included as
+  they were at one moment, after programs that support it wrote out their data.
+  Drives that cannot have shadow copies (FAT32, exFAT, network) are read
+  directly, with a note. If a drive should give one but does not, the backup
+  still runs, reports it, and exits with 3.
+- Shadow copies use free space on the drive while a backup runs. If Windows runs
+  out and drops the copy, the backup fails instead of saving part of the files;
+  the next one continues from what was uploaded.
+- If a backup is killed, Windows removes its shadow copy after about six minutes.
+- When a whole drive is backed up, `pagefile.sys`, `swapfile.sys`,
+  `hiberfil.sys` and `System Volume Information` in its root are left out.
+- Files that OneDrive keeps only online are skipped and listed, not downloaded.
+- Windows itself leaves some files out of shadow copies, such as Outlook's `.ost`
+  caches. The registry key `FilesNotToSnapshot` lists them.
+- A file is read again only if its size, times or change journal entry differ
+  from the previous backup. On drives without a change journal, files that a
+  program has open are always read again.
 - A restore only writes to an empty or new folder.
 - `backup` never deletes anything. Only `prune` applies retention, and only to
   snapshots of the computer it runs on.
@@ -66,3 +86,6 @@ reset. Settings are kept in `C:\ProgramData\ShadowVault`; the password is not.
 Each snapshot's root holds `data` (the files), `metadata.json` (one
 `ntfs.Record` per line) and `streams`. They must stay inside the snapshot: Kopia's
 garbage collection deletes whatever it cannot reach from one.
+
+Modification times stored by Kopia are only right to the second: the fraction is
+a hash used to detect changes. The exact times are in `metadata.json`.

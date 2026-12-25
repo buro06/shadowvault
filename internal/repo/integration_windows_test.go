@@ -294,7 +294,7 @@ func TestIncrementalUploadsOnlyDelta(t *testing.T) {
 	write(t, big, data)
 	write(t, filepath.Join(src, "other.bin"), random(4<<20))
 
-	r := newRepo(t, dst)
+	r := withoutShadows(newRepo(t, dst))
 
 	backup := func(what string) (Snapshot, int64) {
 		t.Helper()
@@ -407,7 +407,7 @@ func restoreTo(t *testing.T, r *Repo, id, sub, target string) {
 func TestUnreadableFileIsSkippedAndReported(t *testing.T) {
 	t.Parallel()
 
-	r := newRepo(t, testServer(t))
+	r := withoutShadows(newRepo(t, testServer(t)))
 	src := t.TempDir()
 	write(t, filepath.Join(src, "ok.txt"), []byte("ok"))
 	lockFile(t, filepath.Join(src, "sub", "locked.txt"))

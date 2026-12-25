@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	iofs "io/fs"
 	"os"
@@ -26,8 +28,10 @@ import (
 	"github.com/kopia/kopia/snapshot/policy"
 	"github.com/kopia/kopia/snapshot/snapshotfs"
 	"github.com/kopia/kopia/snapshot/upload"
+	"golang.org/x/sys/windows"
 
 	"shadowvault/internal/ntfs"
+	"shadowvault/internal/vss"
 )
 
 // Every snapshot's root is a folder holding these three entries. The metadata
@@ -58,6 +62,9 @@ type Snapshot struct {
 	// them; when read back from the repository it holds at most the first 100.
 	ProblemCount int
 	Problems     []Problem
+	// Notes are remarks about the whole backup, such as that it was made
+	// without a shadow copy.
+	Notes []string
 	// Uploaded is the number of bytes this backup sent to the destination. It
 	// is known only on the value returned by Backup.
 	Uploaded int64
@@ -75,7 +82,17 @@ type details struct {
 	Bytes        int64     `json:"bytes"`
 	ProblemCount int       `json:"problemCount,omitempty"`
 	Problems     []Problem `json:"problems,omitempty"`
+	Notes        []string  `json:"notes,omitempty"`
 }
+
+// noShadow is the path of the Problem reported when a drive that supports
+// shadow copies did not give one.
+const noShadow = "(shadow copy)"
+
+// skippedInRoot are left out when a whole drive is backed up: memory contents
+// that Windows recreates, and its private folder, which also holds the shadow
+// copies themselves.
+var skippedInRoot = []string{"pagefile.sys", "swapfile.sys", "hiberfil.sys", "System Volume Information"}
 
 // Progress is a running total.
 type Progress struct {
@@ -84,7 +101,8 @@ type Progress struct {
 	Uploaded int64 // bytes sent
 }
 
-// Backup saves a file or folder. Items that cannot be read are skipped and
+// Backup saves a file or folder, reading it from a shadow copy where the drive
+// supports that, so that open files are included. Items that cannot be read are skipped and
 // listed in the snapshot's Problems; Backup fails only if the source itself
 // cannot be read or the snapshot cannot be saved. onProgress may be nil.
 func (r *Repo) Backup(ctx context.Context, path string, onProgress func(Progress)) (Snapshot, error) {
@@ -100,12 +118,35 @@ func (r *Repo) Backup(ctx context.Context, path string, onProgress func(Progress
 		return Snapshot{}, err
 	}
 
-	run := &backupRun{path: ntfs.LongPath(path), problems: map[string]string{}}
+	run := &backupRun{
+		path:      ntfs.LongPath(path),
+		live:      ntfs.LongPath(path),
+		wholeDisk: filepath.Dir(path) == path,
+		check:     func() error { return nil },
+		problems:  map[string]string{},
+	}
 
 	stop := run.report(onProgress)
 	defer stop()
 
 	r.removeStaleTemp()
+
+	shadow, err := r.shadow(ctx, path)
+
+	switch {
+	case err == nil:
+		// A failure to delete is not worth failing the backup for: Windows
+		// deletes the shadow copy soon after this process ends.
+		defer shadow.Close() //nolint:errcheck
+
+		run.path, run.check, run.notes = shadow.Path, shadow.Check, shadow.Warnings
+	case ctx.Err() != nil:
+		return Snapshot{}, ctx.Err()
+	case errors.Is(err, vss.ErrUnsupported):
+		run.notes = []string{err.Error() + "; files that were open may be missing or inconsistent"}
+	default:
+		run.problem(noShadow, fmt.Errorf("files that were open may be missing or inconsistent: %w", err))
+	}
 
 	temp, err := os.CreateTemp(r.dir, tempPrefix+"*")
 	if err != nil {
@@ -185,7 +226,12 @@ func (r *Repo) source(ctx context.Context, path string) (snapshot.SourceInfo, er
 type backupRun struct {
 	upload.NullUploadProgress
 
-	path    string // source, in long form
+	path      string       // where the source is read from, in long form
+	live      string       // the source itself; the same as path without a shadow copy
+	wholeDisk bool         // the source is the root of a drive
+	check     func() error // fails if path is no longer readable
+	notes     []string
+
 	streams []fs.Entry
 	names   map[string]string // stream key -> path to show the user
 
@@ -199,8 +245,27 @@ func (b *backupRun) problem(rel string, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	// Name the original file, not its place in the shadow copy.
+	text := strings.ReplaceAll(err.Error(), b.path, "")
+
 	// Kopia and the metadata pass can both report an item; one entry is enough.
-	b.problems[rel] = err.Error()
+	b.problems[rel] = text
+}
+
+// full returns the path to read the item at rel from.
+func (b *backupRun) full(rel string) string { return join(b.path, rel) }
+
+// join is filepath.Join for paths starting with \\?\, which it keeps as they are.
+func join(root, rel string) string {
+	if rel == "" {
+		return root
+	}
+
+	return strings.TrimSuffix(root, `\`) + `\` + rel
+}
+
+func (b *backupRun) skipped(rel string) bool {
+	return b.wholeDisk && slices.ContainsFunc(skippedInRoot, func(s string) bool { return strings.EqualFold(s, rel) })
 }
 
 func (b *backupRun) sortedProblems() []Problem {
@@ -230,7 +295,11 @@ func (b *backupRun) captureMetadata(ctx context.Context, out io.Writer) error {
 			return err
 		}
 
-		full := filepath.Join(b.path, rel)
+		if b.skipped(rel) {
+			return nil
+		}
+
+		full := b.full(rel)
 
 		info, err := os.Lstat(full)
 		if err != nil {
@@ -273,6 +342,11 @@ func (b *backupRun) captureMetadata(ctx context.Context, out io.Writer) error {
 
 		rec.Path = rel
 
+		// The root of a drive is hidden, which a restored folder should not be.
+		if rel == "" && b.wholeDisk {
+			rec.Attr &^= windows.FILE_ATTRIBUTE_HIDDEN | windows.FILE_ATTRIBUTE_SYSTEM
+		}
+
 		for i := range rec.Streams {
 			b.addStream(full, rel, &rec.Streams[i])
 		}
@@ -296,12 +370,8 @@ func (b *backupRun) addStream(full, rel string, s *ntfs.Stream) {
 }
 
 func (b *backupRun) root(metadataFile string) (fs.Directory, error) {
-	data, err := localfs.NewEntry(b.path)
+	data, err := b.data()
 	if err != nil {
-		return nil, err
-	}
-
-	if data, err = rename(data, dataEntry); err != nil {
 		return nil, err
 	}
 
@@ -310,13 +380,49 @@ func (b *backupRun) root(metadataFile string) (fs.Directory, error) {
 		return nil, err
 	}
 
-	if meta, err = rename(meta, metadataEntry); err != nil {
-		return nil, err
+	metaFile, ok := meta.(fs.File)
+	if !ok {
+		return nil, fmt.Errorf("%s is not a file", metadataFile)
 	}
 
 	return virtualfs.NewStaticDirectory("root", []fs.Entry{
-		data, meta, virtualfs.NewStaticDirectory(streamsEntry, b.streams),
+		data, sourceFile{metaFile, metadataEntry, meta.ModTime()}, virtualfs.NewStaticDirectory(streamsEntry, b.streams),
 	}), nil
+}
+
+// data returns the source as Kopia sees it.
+func (b *backupRun) data() (fs.Entry, error) {
+	if !b.wholeDisk {
+		e, err := localfs.NewEntry(b.path)
+		if err != nil {
+			return nil, err
+		}
+
+		return b.sourceEntry(e, dataEntry, ""), nil
+	}
+
+	items, err := os.ReadDir(b.path)
+	if err != nil {
+		return nil, err
+	}
+
+	var entries []fs.Entry
+
+	for _, i := range items {
+		if b.skipped(i.Name()) {
+			continue
+		}
+
+		e, err := localfs.NewEntry(b.full(i.Name()))
+		if err != nil {
+			b.problem(i.Name(), err)
+			continue
+		}
+
+		entries = append(entries, b.sourceEntry(e, i.Name(), i.Name()))
+	}
+
+	return virtualfs.NewStaticDirectory(dataEntry, entries), nil
 }
 
 func (b *backupRun) upload(ctx, wctx context.Context, w kopia.RepositoryWriter, root fs.Directory, src snapshot.SourceInfo) (*snapshot.Manifest, error) {
@@ -351,6 +457,12 @@ func (b *backupRun) upload(ctx, wctx context.Context, w kopia.RepositoryWriter, 
 		return nil, fmt.Errorf("incomplete: %s", man.IncompleteReason)
 	}
 
+	// Without this, a shadow copy lost halfway would look like a backup in which
+	// many files happened to be unreadable.
+	if err := b.check(); err != nil {
+		return nil, err
+	}
+
 	b.mu.Lock()
 	rootProblem := b.problems[""]
 	b.mu.Unlock()
@@ -374,7 +486,7 @@ func (b *backupRun) upload(ctx, wctx context.Context, w kopia.RepositoryWriter, 
 		return nil, fmt.Errorf("save metadata: %w", err)
 	}
 
-	d := details{Files: 1, Bytes: data.Size(), Problems: b.sortedProblems()}
+	d := details{Files: 1, Bytes: data.Size(), Problems: b.sortedProblems(), Notes: b.notes}
 	if dir, ok := data.(fs.DirectoryWithSummary); ok {
 		sum, err := dir.Summary(wctx)
 		if err != nil {
@@ -468,6 +580,7 @@ func toSnapshot(m *snapshot.Manifest) Snapshot {
 		Bytes:        d.Bytes,
 		ProblemCount: d.ProblemCount,
 		Problems:     d.Problems,
+		Notes:        d.Notes,
 	}
 }
 
@@ -480,37 +593,114 @@ func child(ctx context.Context, e fs.Entry, name string) (fs.Entry, error) {
 	return dir.Child(ctx, name)
 }
 
-type (
-	namedDir struct {
-		fs.Directory
-		name string
+// sourceEntry prepares a file or folder of the source for Kopia. rel is its path
+// within the source.
+func (b *backupRun) sourceEntry(e fs.Entry, name, rel string) fs.Entry {
+	switch e := e.(type) {
+	case fs.Directory:
+		return sourceDir{e, b, name, rel}
+	case fs.File:
+		return sourceFile{e, name, b.version(e, rel)}
+	case fs.Symlink:
+		return namedLink{e, name}
+	default:
+		return e
 	}
-	namedFile struct {
+}
+
+// version returns the time to store as the file's modification time. Kopia
+// reuses the previous backup's contents if this time and the size are equal, so
+// its fraction of a second is replaced by a hash of everything that shows a
+// change. The real time is in the metadata.
+func (b *backupRun) version(e fs.File, rel string) time.Time {
+	v, err := ntfs.ReadVersion(b.full(rel))
+	if err != nil {
+		return time.Now() // read the file, which will report the error if it lasts
+	}
+
+	// Without a journal entry on disk, changes made through memory leave no
+	// trace while the file is open.
+	if (v.Journal == 0 || b.path == b.live) && ntfs.InUse(join(b.live, rel)) {
+		return time.Now()
+	}
+
+	h := fnv.New64a()
+	binary.Write(h, binary.LittleEndian, v) //nolint:errcheck // cannot fail
+
+	return time.Unix(e.ModTime().Unix(), int64(h.Sum64()%1e9))
+}
+
+type (
+	sourceDir struct {
+		fs.Directory
+		run       *backupRun
+		name, rel string
+	}
+	sourceFile struct {
 		fs.File
-		name string
+		name    string
+		version time.Time
 	}
 	namedLink struct {
 		fs.Symlink
 		name string
 	}
+	sourceIterator struct {
+		fs.DirectoryIterator
+		dir sourceDir
+	}
+	sourceReader struct {
+		fs.Reader
+		file sourceFile
+	}
 )
 
-func (n namedDir) Name() string  { return n.name }
-func (n namedFile) Name() string { return n.name }
-func (n namedLink) Name() string { return n.name }
+func (d sourceDir) Name() string { return d.name }
 
-func rename(e fs.Entry, name string) (fs.Entry, error) {
-	switch e := e.(type) {
-	case fs.Directory:
-		return namedDir{e, name}, nil
-	case fs.File:
-		return namedFile{e, name}, nil
-	case fs.Symlink:
-		return namedLink{e, name}, nil
-	default:
-		return nil, errors.New("not a file or folder")
-	}
+func (d sourceDir) Iterate(ctx context.Context) (fs.DirectoryIterator, error) {
+	it, err := d.Directory.Iterate(ctx)
+	return sourceIterator{it, d}, err
 }
+
+func (d sourceDir) Child(ctx context.Context, name string) (fs.Entry, error) {
+	e, err := d.Directory.Child(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+
+	return d.child(e), nil
+}
+
+func (d sourceDir) child(e fs.Entry) fs.Entry {
+	return d.run.sourceEntry(e, e.Name(), filepath.Join(d.rel, e.Name()))
+}
+
+func (it sourceIterator) Next(ctx context.Context) (fs.Entry, error) {
+	e, err := it.DirectoryIterator.Next(ctx)
+	if e == nil || err != nil {
+		return nil, err
+	}
+
+	return it.dir.child(e), nil
+}
+
+func (f sourceFile) Name() string       { return f.name }
+func (f sourceFile) ModTime() time.Time { return f.version }
+
+func (f sourceFile) Open(ctx context.Context) (fs.Reader, error) {
+	r, err := f.File.Open(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return sourceReader{r, f}, nil
+}
+
+// Entry is what Kopia stores after reading the file. It is the version from
+// before reading, so a change made meanwhile is noticed by the next backup.
+func (r sourceReader) Entry() (fs.Entry, error) { return r.file, nil }
+
+func (n namedLink) Name() string { return n.name }
 
 // streamFile is an alternate data stream as a Kopia fs.StreamingFile. Its
 // modification time is always new, so Kopia never assumes it is unchanged.

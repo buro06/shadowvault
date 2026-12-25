@@ -107,7 +107,7 @@ func TestRetentionAndPrune(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r := openRepo(t, local)
+	r := withoutShadows(openRepo(t, local))
 
 	if got, err := r.Retention(t.Context()); err != nil || got != DefaultRetention {
 		t.Errorf("new repository keeps %+v, %v; want %+v", got, err, DefaultRetention)
@@ -237,7 +237,7 @@ func TestVerifyDetectsDamage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r := openRepo(t, local)
+	r := withoutShadows(openRepo(t, local))
 	src := t.TempDir()
 	write(t, filepath.Join(src, "data.bin"), random(30<<20))
 
@@ -398,7 +398,7 @@ func TestKilledPrune(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r := openRepo(t, local)
+	r := withoutShadows(openRepo(t, local))
 	if err := r.SetRetention(t.Context(), Retention{Last: 2}); err != nil {
 		t.Fatal(err)
 	}
@@ -458,7 +458,7 @@ func TestOtherComputersSnapshotsAreKept(t *testing.T) {
 	t.Parallel()
 
 	dst := testServer(t)
-	r := newRepo(t, dst)
+	r := withoutShadows(newRepo(t, dst))
 
 	src := t.TempDir()
 	for i := range 3 {
@@ -482,7 +482,7 @@ func TestOtherComputersSnapshotsAreKept(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	other := openRepo(t, local)
+	other := withoutShadows(openRepo(t, local))
 
 	res, err := other.Prune(t.Context(), false)
 	if err != nil {
