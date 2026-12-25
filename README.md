@@ -26,13 +26,42 @@ Integration tests are skipped unless these are set on the VM:
 | `SHADOWVAULT_TEST_HOSTKEYS` | All of the server's host keys, `;`-separated |
 | `SHADOWVAULT_TEST_DIR` | Absolute, existing folder on the server for test repositories |
 
-They also attach small virtual disks as drives Q, R and S for a while. One test
+They also install services named ShadowVaultTest and ShadowVaultControlTest, and attach small virtual
+disks as drives Q, R and S for a while. One test
 takes six minutes, waiting for Windows to clean up after a killed program; add
 `-short` to skip it.
 
 Each test uses its own `run-*` folder there and deletes it afterwards.
 
-## Use
+To build the programs into `dist\amd64` (or `-Arch arm64`), on Windows:
+
+    powershell -ExecutionPolicy Bypass -File scripts\build.ps1
+
+`gui\rsrc_windows_*.syso` hold the app's icon and manifest, which asks for
+administrator rights. After changing `gui\icons\app.ico` or `gui\app.manifest`,
+run this for `amd64` and `arm64`:
+
+    wails3 generate syso -arch amd64 -icon gui\icons\app.ico -manifest gui\app.manifest -out gui\rsrc_windows_amd64.syso
+
+The app has no JavaScript build step: `gui\assets` is embedded as it is.
+
+## The app
+
+Put the three programs in one folder under `Program Files` and start
+`ShadowVault-GUI.exe`. It installs the service, connects to a server, and then
+sets up backups, restores files, and changes retention. It holds no secrets and
+does no work itself; the service does, whether or not the app is open.
+
+- Closing the window leaves the tray icon; its menu has Quit. Windows 11 puts new
+  tray icons behind the `^` arrow until they are dragged out.
+- It shows a notification when a backup starts to fail, not at every retry.
+- "Show it when I sign in" makes a scheduled task, because Windows does not start
+  programs that need administrator rights in the usual way.
+- WebView2 shows the window with a browser process that has no administrator
+  rights, and the app obeys that process. Malware running as the same user could
+  therefore control backups through an open app.
+
+## Command line
 
 Run these as administrator, so that every file can be read and its permissions
 restored. `shadowvault <command> -h` lists the options.
@@ -45,8 +74,44 @@ restored. `shadowvault <command> -h` lists the options.
     shadowvault prune [-dry-run]
     shadowvault verify [-full]
 
+### Scheduled backups
+
+These are run by a Windows service, installed and controlled as administrator:
+
+    shadowvaultd install
+    shadowvault password
+    shadowvault job documents -path C:\Users\me\Documents -path D:\Photos -at 02:30
+    shadowvault job work -path D:\Work -every 4
+    shadowvault run documents
+    shadowvault status
+
+`shadowvaultd stop`, `start` and `uninstall` do what they say. Changing a job
+means giving all of its options again. Put the programs in a folder that only
+administrators can change, such as one under `Program Files`: the service runs
+with full rights over the computer.
+
+- A backup missed while the computer was off or asleep runs once, two minutes
+  after it is back. Several missed times are made up for by one backup.
+- A failed backup is tried again after 1, 2, 5, 15 and 30 minutes, then hourly,
+  and at every scheduled time. Folders that were already saved are not repeated.
+- Old snapshots are removed according to `retention` about once a day, after a
+  backup.
+- The computer does not go to sleep by itself during a backup.
+- Stopping the service or shutting down interrupts a backup. It starts again two
+  minutes after the service does, and does not upload the same data twice.
+- A backup that makes no progress for an hour is stopped and tried again.
+- The log is `C:\ProgramData\ShadowVault\logs\service.log`. Errors also go to the
+  Windows event log (Application, source ShadowVault).
+
+The service stores the repository password encrypted by Windows for the system
+account, so other accounts cannot read it. Someone with administrator rights
+over the computer can still get it.
+
+### Repository password
+
 The repository is encrypted with its password, which cannot be recovered or
-reset. Settings are kept in `C:\ProgramData\ShadowVault`; the password is not.
+reset. Settings are kept in `C:\ProgramData\ShadowVault`;
+the password is there only if it was given to the service.
 
 ## Behaviour to know about
 

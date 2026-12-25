@@ -39,6 +39,15 @@ const usage = `Usage: shadowvault <command> [options]
   prune      delete snapshots that retention does not keep, and free space
   verify     check the repository
 
+Scheduled backups, which need the service (see shadowvaultd):
+
+  password   give the service the repository password
+  job        add or change a scheduled backup
+  job-delete delete a scheduled backup, keeping its snapshots
+  run        start a scheduled backup now
+  cancel     stop the backup the service is running
+  status     show scheduled backups and what the service is doing
+
 Run "shadowvault <command> -h" for options. The repository password is read
 from SHADOWVAULT_PASSWORD, or asked for. Exit codes: 0 success, 1 failure,
 2 wrong usage, 3 finished but some items were skipped.
@@ -80,6 +89,13 @@ func run(ctx context.Context, args []string) error {
 		"retention": retention,
 		"prune":     prune,
 		"verify":    verify,
+
+		"password":   givePassword,
+		"job":        saveJob,
+		"job-delete": deleteJob,
+		"run":        runJob,
+		"cancel":     cancelJob,
+		"status":     status,
 	}
 
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
@@ -195,6 +211,7 @@ func setup(ctx context.Context, args []string, create bool) error {
 		}
 
 		fmt.Println("Connected.")
+		informService(ctx, password)
 
 		return nil
 	}
@@ -204,6 +221,7 @@ func setup(ctx context.Context, args []string, create bool) error {
 	}
 
 	fmt.Print("Repository created.\n\nWRITE DOWN THE REPOSITORY PASSWORD and keep it somewhere other than this\ncomputer. Without it nobody can restore your backups, and it cannot be reset.\n")
+	informService(ctx, password)
 
 	return nil
 }
@@ -424,7 +442,7 @@ func restore(ctx context.Context, args []string) error {
 	}
 
 	return withRepo(ctx, repo.Open, func(r *repo.Repo) error {
-		problems, err := r.Restore(ctx, pos[0], *sub, pos[1])
+		problems, err := r.Restore(ctx, pos[0], *sub, pos[1], nil)
 		if err != nil {
 			return err
 		}

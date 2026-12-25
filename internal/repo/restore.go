@@ -9,7 +9,9 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/kopia/kopia/fs"
 	"github.com/kopia/kopia/repo/manifest"
@@ -66,12 +68,97 @@ func (r *Repo) manifests(ctx context.Context) ([]*snapshot.Manifest, error) {
 	return done, nil
 }
 
+// Refresh makes changes by others since the repository was opened visible.
+func (r *Repo) Refresh(ctx context.Context) error { return r.rep.Refresh(ctx) }
+
+// Item is a file or folder in a snapshot.
+type Item struct {
+	Name     string    `json:"name"`
+	Folder   bool      `json:"folder,omitempty"`
+	Size     int64     `json:"size"` // of the files in it, for a folder
+	Modified time.Time `json:"modified"`
+}
+
+// List returns what is in a folder of a snapshot, folders first. For a snapshot
+// of a single file, or if subpath is a file, it returns just that file.
+func (r *Repo) List(ctx context.Context, id, subpath string) ([]Item, error) {
+	man, err := snapshot.LoadSnapshot(ctx, r.rep, manifest.ID(id))
+	if err != nil {
+		return nil, fmt.Errorf("load snapshot %s: %w", id, err)
+	}
+
+	root, err := snapshotfs.SnapshotRoot(r.rep, man)
+	if err != nil {
+		return nil, err
+	}
+
+	e, err := child(ctx, root, dataEntry)
+	if err != nil {
+		return nil, fmt.Errorf("read snapshot %s: %w", id, err)
+	}
+
+	if e, _, err = find(ctx, e, subpath); err != nil {
+		return nil, fmt.Errorf("find %s in snapshot: %w", subpath, err)
+	}
+
+	dir, ok := e.(fs.Directory)
+	if !ok {
+		name := e.Name()
+		if subpath == "" {
+			name = filepath.Base(man.Source.Path)
+		}
+
+		return []Item{{Name: name, Size: e.Size(), Modified: e.ModTime()}}, nil
+	}
+
+	entries, err := fs.GetAllEntries(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+
+	items := make([]Item, 0, len(entries))
+
+	for _, e := range entries {
+		i := Item{Name: e.Name(), Folder: e.IsDir(), Size: e.Size(), Modified: e.ModTime()}
+
+		if d, ok := e.(fs.DirectoryWithSummary); ok {
+			if sum, err := d.Summary(ctx); err == nil && sum != nil {
+				i.Size = sum.TotalFileSize
+			}
+		}
+
+		items = append(items, i)
+	}
+
+	slices.SortFunc(items, func(a, b Item) int {
+		if a.Folder != b.Folder {
+			if a.Folder {
+				return -1
+			}
+
+			return 1
+		}
+
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+
+	return items, nil
+}
+
+// RestoreProgress is a running total.
+type RestoreProgress struct {
+	Files      int64 `json:"files"` // restored so far
+	Bytes      int64 `json:"bytes"`
+	TotalFiles int64 `json:"totalFiles"` // found so far, still growing at first
+	TotalBytes int64 `json:"totalBytes"`
+}
+
 // Restore writes a snapshot, or the item at subpath within it, into the folder
 // target, which must be empty or not exist. A folder's contents go directly
 // into target; a single file keeps its name. The returned problems are items
 // whose metadata could not be fully restored; a failure to restore any file's
-// contents is an error.
-func (r *Repo) Restore(ctx context.Context, id, subpath, target string) ([]Problem, error) {
+// contents is an error. onProgress may be nil.
+func (r *Repo) Restore(ctx context.Context, id, subpath, target string, onProgress func(RestoreProgress)) ([]Problem, error) {
 	ntfs.EnablePrivileges()
 
 	target, err := filepath.Abs(target)
@@ -134,7 +221,27 @@ func (r *Repo) Restore(ctx context.Context, id, subpath, target string) ([]Probl
 	// The zero value of RestoreDirEntryAtDepth writes ".kopia-entry"
 	// placeholders instead of file contents, and reports success.
 	opts := restore.Options{RestoreDirEntryAtDepth: math.MaxInt32}
-	if _, err := restore.Entry(ctx, r.rep, out, item, opts); err != nil {
+
+	if onProgress != nil {
+		opts.ProgressCallback = func(_ context.Context, s restore.Stats) {
+			onProgress(RestoreProgress{
+				Files: int64(s.RestoredFileCount), Bytes: s.RestoredTotalFileSize,
+				TotalFiles: int64(s.EnqueuedFileCount), TotalBytes: s.EnqueuedTotalFileSize,
+			})
+		}
+	}
+
+	cancel := make(chan struct{})
+	opts.Cancel = cancel
+
+	defer context.AfterFunc(ctx, func() { close(cancel) })()
+
+	_, err = restore.Entry(ctx, r.rep, out, item, opts)
+	if ctx.Err() != nil { // Kopia may call an interrupted restore a success
+		return nil, ctx.Err()
+	}
+
+	if err != nil {
 		return nil, fmt.Errorf("restore %s: %w", id, err)
 	}
 

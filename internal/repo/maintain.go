@@ -19,7 +19,12 @@ import (
 // any rule keeps it: Last keeps the newest ones, and each other rule keeps the
 // newest snapshot of that many recent hours, days and so on.
 type Retention struct {
-	Last, Hourly, Daily, Weekly, Monthly, Yearly int
+	Last    int `json:"last"`
+	Hourly  int `json:"hourly"`
+	Daily   int `json:"daily"`
+	Weekly  int `json:"weekly"`
+	Monthly int `json:"monthly"`
+	Yearly  int `json:"yearly"`
 }
 
 // DefaultRetention is used by new repositories.

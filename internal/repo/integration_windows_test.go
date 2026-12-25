@@ -276,7 +276,7 @@ func TestBackupRestore(t *testing.T) {
 	requireSameTree(t, want, tree(t, target))
 	t.Logf("%d entries compared, %d bytes in source, %d uploaded", len(want), snap.Bytes, snap.Uploaded)
 
-	if _, err := r2.Restore(t.Context(), snap.ID, "", target); !errors.Is(err, ErrTargetNotEmpty) {
+	if _, err := r2.Restore(t.Context(), snap.ID, "", target, nil); !errors.Is(err, ErrTargetNotEmpty) {
 		t.Errorf("restore into a folder with files: %v, want ErrTargetNotEmpty", err)
 	}
 }
@@ -394,7 +394,7 @@ func TestRejectsBadConnections(t *testing.T) {
 func restoreTo(t *testing.T, r *Repo, id, sub, target string) {
 	t.Helper()
 
-	problems, err := r.Restore(t.Context(), id, sub, target)
+	problems, err := r.Restore(t.Context(), id, sub, target, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

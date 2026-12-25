@@ -55,7 +55,24 @@ type Repo struct {
 	dir string // holds temporary files; protected like the connection file
 
 	// shadow makes a shadow copy; tests replace it to simulate failures.
-	shadow func(ctx context.Context, path string) (*vss.Shadow, error)
+	shadow func(ctx context.Context, path string) (shadowCopy, error)
+}
+
+// shadowCopy is a vss.Shadow that tests can interfere with.
+type shadowCopy struct {
+	path     string
+	warnings []string
+	check    func() error
+	close    func() error
+}
+
+func makeShadow(ctx context.Context, path string) (shadowCopy, error) {
+	s, err := vss.Create(ctx, path)
+	if err != nil {
+		return shadowCopy{}, err
+	}
+
+	return shadowCopy{s.Path, s.Warnings, s.Check, s.Close}, nil
 }
 
 // Create initializes a new, encrypted repository and connects this machine to it.
@@ -133,7 +150,7 @@ func Open(ctx context.Context, local Local, password string) (*Repo, error) {
 		return nil, fmt.Errorf("open repository: %w", translate(err))
 	}
 
-	return &Repo{rep: rep, dir: filepath.Dir(local.ConfigFile), shadow: vss.Create}, nil
+	return &Repo{rep: rep, dir: filepath.Dir(local.ConfigFile), shadow: makeShadow}, nil
 }
 
 // OpenUncached is Open without the local cache, so that everything read comes

@@ -19,7 +19,7 @@ import (
 // withoutShadows makes r read files directly. Tests about other things use it,
 // because Windows makes shadow copies one at a time and takes seconds for each.
 func withoutShadows(r *Repo) *Repo {
-	r.shadow = func(context.Context, string) (*vss.Shadow, error) { return nil, vss.ErrUnsupported }
+	r.shadow = func(context.Context, string) (shadowCopy, error) { return shadowCopy{}, vss.ErrUnsupported }
 	return r
 }
 
@@ -85,10 +85,10 @@ func testOpenFiles(t *testing.T, base string) {
 
 	var device string
 
-	r.shadow = func(ctx context.Context, path string) (*vss.Shadow, error) {
-		s, err := vss.Create(ctx, path)
+	r.shadow = func(ctx context.Context, path string) (shadowCopy, error) {
+		s, err := makeShadow(ctx, path)
 		if err == nil {
-			device = s.Path
+			device = s.path
 		}
 
 		return s, err
@@ -271,16 +271,20 @@ func TestShadowCopyFailures(t *testing.T) {
 
 	r := newRepo(t, testServer(t))
 	src := t.TempDir()
-	write(t, filepath.Join(src, "big.bin"), random(300<<20))
+	write(t, filepath.Join(src, "file.bin"), random(5<<20))
 
 	// Lost while files are being read.
-	r.shadow = func(ctx context.Context, path string) (*vss.Shadow, error) {
-		s, err := vss.Create(ctx, path)
-		if err == nil {
-			time.AfterFunc(time.Second, func() { s.Close() })
+	r.shadow = func(ctx context.Context, path string) (shadowCopy, error) {
+		s, err := makeShadow(ctx, path)
+		if err != nil {
+			return s, err
 		}
 
-		return s, err
+		check, remove := s.check, s.close
+		s.check = func() error { return errors.Join(remove(), check()) }
+		s.close = func() error { return nil }
+
+		return s, nil
 	}
 
 	if _, err := r.Backup(t.Context(), src, nil); err == nil || !strings.Contains(err.Error(), "shadow copy was lost") {
@@ -292,7 +296,7 @@ func TestShadowCopyFailures(t *testing.T) {
 	}
 
 	// Refused by a drive that should support it: back up anyway, but say so.
-	r.shadow = func(context.Context, string) (*vss.Shadow, error) { return nil, errors.New("refused") }
+	r.shadow = func(context.Context, string) (shadowCopy, error) { return shadowCopy{}, errors.New("refused") }
 
 	snap, err := r.Backup(t.Context(), src, nil)
 	if err != nil {
@@ -304,9 +308,9 @@ func TestShadowCopyFailures(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
-	r.shadow = func(ctx context.Context, path string) (*vss.Shadow, error) {
+	r.shadow = func(ctx context.Context, path string) (shadowCopy, error) {
 		cancel()
-		return vss.Create(ctx, path)
+		return makeShadow(ctx, path)
 	}
 
 	if _, err := r.Backup(ctx, src, nil); !errors.Is(err, context.Canceled) {

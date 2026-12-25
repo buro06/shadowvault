@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'">
+<title>ShadowVault</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav id="nav" aria-label="Main">
+  <h1>ShadowVault</h1>
+  <button data-page="backups">Backups</button>
+  <button data-page="restore">Restore</button>
+  <button data-page="settings">Settings</button>
+</nav>
+<main id="main" tabindex="-1"></main>
+<dialog id="dialog"></dialog>
+<div id="toast" role="status"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

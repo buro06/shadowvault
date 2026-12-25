@@ -52,22 +52,23 @@ const (
 
 // Snapshot describes one completed backup.
 type Snapshot struct {
-	ID         string
-	Host       string
-	Source     string
-	Start, End time.Time
-	Files      int64
-	Bytes      int64
+	ID     string    `json:"id"`
+	Host   string    `json:"host"`
+	Source string    `json:"source"`
+	Start  time.Time `json:"start"`
+	End    time.Time `json:"end"`
+	Files  int64     `json:"files"`
+	Bytes  int64     `json:"bytes"`
 	// ProblemCount is how many items were not fully backed up. Problems lists
 	// them; when read back from the repository it holds at most the first 100.
-	ProblemCount int
-	Problems     []Problem
+	ProblemCount int       `json:"problemCount"`
+	Problems     []Problem `json:"problems"`
 	// Notes are remarks about the whole backup, such as that it was made
 	// without a shadow copy.
-	Notes []string
+	Notes []string `json:"notes"`
 	// Uploaded is the number of bytes this backup sent to the destination. It
 	// is known only on the value returned by Backup.
-	Uploaded int64
+	Uploaded int64 `json:"uploaded"`
 }
 
 // Problem is an item that could not be fully backed up or restored.
@@ -96,9 +97,9 @@ var skippedInRoot = []string{"pagefile.sys", "swapfile.sys", "hiberfil.sys", "Sy
 
 // Progress is a running total.
 type Progress struct {
-	Files    int64 // files finished, including unchanged ones
-	Bytes    int64 // bytes in those files
-	Uploaded int64 // bytes sent
+	Files    int64 `json:"files"`    // files finished, including unchanged ones
+	Bytes    int64 `json:"bytes"`    // bytes in those files
+	Uploaded int64 `json:"uploaded"` // bytes sent
 }
 
 // Backup saves a file or folder, reading it from a shadow copy where the drive
@@ -111,6 +112,10 @@ func (r *Repo) Backup(ctx context.Context, path string, onProgress func(Progress
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return Snapshot{}, err
+	}
+
+	if _, err := os.Lstat(ntfs.LongPath(path)); errors.Is(err, os.ErrNotExist) {
+		return Snapshot{}, fmt.Errorf("%s was not found; was it moved, or is its drive not connected?", path)
 	}
 
 	src, err := r.source(ctx, path)
@@ -137,9 +142,9 @@ func (r *Repo) Backup(ctx context.Context, path string, onProgress func(Progress
 	case err == nil:
 		// A failure to delete is not worth failing the backup for: Windows
 		// deletes the shadow copy soon after this process ends.
-		defer shadow.Close() //nolint:errcheck
+		defer shadow.close() //nolint:errcheck
 
-		run.path, run.check, run.notes = shadow.Path, shadow.Check, shadow.Warnings
+		run.path, run.check, run.notes = shadow.path, shadow.check, shadow.warnings
 	case ctx.Err() != nil:
 		return Snapshot{}, ctx.Err()
 	case errors.Is(err, vss.ErrUnsupported):

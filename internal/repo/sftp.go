@@ -3,6 +3,9 @@ package repo
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -11,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	kopia "github.com/kopia/kopia/repo"
 	"github.com/kopia/kopia/repo/blob/sftp"
 	"golang.org/x/crypto/ssh"
 )
@@ -22,15 +26,15 @@ var ErrHostKeyMismatch = errors.New("server's SSH host key does not match any pi
 
 // SFTP is a repository destination.
 type SFTP struct {
-	Host    string
-	Port    int
-	User    string
-	KeyFile string // absolute path to a private key
-	Path    string // absolute path on the server
+	Host    string `json:"host"`
+	Port    int    `json:"port"`
+	User    string `json:"user"`
+	KeyFile string `json:"keyFile"` // absolute path to a private key
+	Path    string `json:"path"`    // absolute path on the server
 	// HostKeys pins the server, each in authorized_keys form: "ssh-ed25519 AAAA...".
 	// List every key the server has: Kopia lets the server and client negotiate
 	// the key type, so pinning just one type can reject the genuine server.
-	HostKeys []string
+	HostKeys []string `json:"hostKeys"`
 }
 
 func (s SFTP) addr() string {
@@ -128,8 +132,8 @@ func (s SFTP) Check(ctx context.Context) error {
 
 // HostKey is one of a server's SSH host keys.
 type HostKey struct {
-	Key         string // authorized_keys form, for SFTP.HostKeys
-	Fingerprint string // "SHA256:..."
+	Key         string `json:"key"`         // authorized_keys form, for SFTP.HostKeys
+	Fingerprint string `json:"fingerprint"` // "SHA256:..."
 }
 
 // errGotKey stops a handshake once the host key is known.
@@ -183,4 +187,76 @@ func ScanHostKeys(ctx context.Context, host string, port int) ([]HostKey, error)
 	}
 
 	return keys, nil
+}
+
+// Destination returns the server this machine was connected to.
+func Destination(local Local) (SFTP, error) {
+	cfg, err := kopia.LoadConfigFromFile(local.ConfigFile)
+	if err != nil {
+		return SFTP{}, err
+	}
+
+	if cfg.Storage == nil {
+		return SFTP{}, errors.New("the connection file has no destination")
+	}
+
+	o, ok := cfg.Storage.Config.(*sftp.Options)
+	if !ok {
+		return SFTP{}, errors.New("the destination is not an SFTP server")
+	}
+
+	dst := SFTP{Host: o.Host, Port: o.Port, User: o.Username, KeyFile: o.Keyfile, Path: o.Path}
+
+	for line := range strings.Lines(o.KnownHostsData) {
+		if _, key, ok := strings.Cut(strings.TrimSpace(line), " "); ok {
+			dst.HostKeys = append(dst.HostKeys, key)
+		}
+	}
+
+	return dst, nil
+}
+
+// CheckDestination logs in to the server this machine was connected to. Opening
+// the repository retries for minutes before reporting that a server is
+// unreachable; this says so at once.
+func CheckDestination(ctx context.Context, local Local) error {
+	dst, err := Destination(local)
+	if err != nil {
+		return err
+	}
+
+	return dst.Check(ctx)
+}
+
+// CreateKey makes a new SSH key pair in file, unless it exists, and returns the
+// line to add to the server's authorized_keys.
+func CreateKey(file string) (string, error) {
+	data, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		_, private, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			return "", err
+		}
+
+		block, err := ssh.MarshalPrivateKey(private, "shadowvault")
+		if err != nil {
+			return "", err
+		}
+
+		data = pem.EncodeToMemory(block)
+		if err := os.WriteFile(file, data, 0o600); err != nil {
+			return "", err
+		}
+	} else if err != nil {
+		return "", err
+	}
+
+	signer, err := ssh.ParsePrivateKey(data)
+	if err != nil {
+		return "", fmt.Errorf("SSH key %s: %w", file, err)
+	}
+
+	host, _ := os.Hostname() //nolint:errcheck // only a comment
+
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))) + " shadowvault@" + strings.ToLower(host), nil
 }
