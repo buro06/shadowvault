@@ -1,2 +1,7 @@
 plan.md
 .idea
+# Build output
+*.exe
+/bin/
+/dist/
+node_modules/
