@@ -18,6 +18,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -35,8 +36,8 @@ import (
 )
 
 const (
-	downloadLimit = 2 << 30
-	downloadTime  = 90 * time.Second
+	downloadLimit = 100 << 20
+	downloadTime  = 10 * time.Second
 	diskBlock     = 1 << 20
 	diskBlocks    = 64 // at each of three places
 	mb            = 1 << 20
@@ -91,14 +92,20 @@ func askSecret(question string) string {
 }
 
 func main() {
-	started := flag.String("started", "by hand", "how the program was started")
+	number := flag.Int("disk", -1, "number of the disk to write to, instead of being asked")
+	force := flag.Bool("force", false, "with -disk: accept a disk that holds data, ALL OF WHICH IS LOST")
 	key := flag.String("key", "", "SSH private key file, instead of a password")
 
 	flag.Parse()
 
+	if *force && *number < 0 {
+		fmt.Fprintln(os.Stderr, "-force needs -disk with the disk's number")
+		os.Exit(2)
+	}
+
 	ctx := context.Background()
 
-	say("ShadowVault recovery test, started %s", *started)
+	say("ShadowVault recovery test")
 	say("Nothing is written to any disk unless you confirm it.")
 
 	step("1. This computer", computer)
@@ -113,7 +120,7 @@ func main() {
 		step("4. Repository", func() error { return repository(ctx, dst) })
 	}
 
-	step("5. Writing to a blank disk", disk)
+	step("5. Writing to a disk", func() error { return disk(*number, *force) })
 
 	if online {
 		if name, err := upload(dst); err != nil {
@@ -419,7 +426,7 @@ var (
 )
 
 func download(ctx context.Context, layout *image.Layout, open image.Opener) error {
-	say("Reading part of it, without keeping it (up to %d GB or %.0f s)", downloadLimit/gb, downloadTime.Seconds())
+	say("Reading part of it, without keeping it (up to %d MB or %.0f s)", downloadLimit/mb, downloadTime.Seconds())
 
 	// As the real program would: there is no page file to fall back on.
 	debug.SetMemoryLimit(1 * gb)
@@ -482,7 +489,7 @@ func download(ctx context.Context, layout *image.Layout, open image.Opener) erro
 	return nil
 }
 
-func disk() error {
+func disk(n int, force bool) error {
 	disks, err := image.Disks()
 	if err != nil {
 		say("  other disks: %v", err)
@@ -492,24 +499,44 @@ func disk() error {
 		say("%s", describe(d))
 	}
 
-	say("Only a disk with no partitions and no data at its start and end is accepted.")
+	if n < 0 {
+		say("Only a blank disk is accepted. To use one that holds data, start the program with -disk NUMBER -force.")
 
-	n, err := strconv.Atoi(ask("Number of the blank disk to test, or Enter to skip", ""))
-	if err != nil {
+		if n, err = strconv.Atoi(ask("Number of the blank disk to test, or Enter to skip", "")); err != nil {
+			return errSkipped
+		}
+	}
+
+	i := slices.IndexFunc(disks, func(d image.Disk) bool { return d.Number == n })
+	if i < 0 {
+		return fmt.Errorf("there is no disk %d", n)
+	}
+
+	verb, openDisk := "WRITE", image.OpenBlank
+
+	if force {
+		verb, openDisk = "ERASE", image.OpenAny
+
+		contents, err := image.Contents(n)
+		if err != nil {
+			say("  its drives could not be listed: %v", err)
+		}
+
+		say("Drives on it: %s", strings.Join(append(contents, "end of list"), "; "))
+		say("ALL DATA ON THIS DISK WILL BE LOST: %s", describe(disks[i]))
+	} else {
+		say("Test data will be written to, and then removed from: %s", describe(disks[i]))
+	}
+
+	if want := fmt.Sprintf("%s %d", verb, n); ask("Type "+want+" to go on", "") != want {
 		return errSkipped
 	}
 
-	t, err := image.OpenBlank(n)
+	t, err := openDisk(n)
 	if err != nil {
 		return err
 	}
 	defer t.Close() //nolint:errcheck
-
-	say("Test data will be written to, and then removed from: %s", describe(t.Disk))
-
-	if want := fmt.Sprintf("WRITE %d", n); ask("Type "+want+" to go on", "") != want {
-		return errSkipped
-	}
 
 	const part = diskBlocks * diskBlock
 

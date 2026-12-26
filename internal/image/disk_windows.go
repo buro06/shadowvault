@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 
 	"golang.org/x/sys/windows"
@@ -16,12 +18,18 @@ const (
 	ioctlQueryProperty  = 0x2D1400
 	ioctlDiskLayout     = 0x70050
 	ioctlDiskAttributes = 0x700F0
+	ioctlSetAttributes  = 0x7C0F4
+	ioctlUpdateDisk     = 0x70140
 
 	maxDisks = 64
 )
 
-// ErrNotBlank means that a disk holds something.
-var ErrNotBlank = errors.New("the disk is not blank")
+var (
+	// ErrNotBlank means that a disk holds something.
+	ErrNotBlank = errors.New("the disk is not blank")
+	// ErrInUse means that this computer or this program runs from the disk.
+	ErrInUse = errors.New("Windows or this program is running from this disk")
+)
 
 // Disk is a physical disk, or a virtual one that is attached.
 type Disk struct {
@@ -145,11 +153,118 @@ func busName(t uint32) string {
 type Target struct {
 	Disk
 
-	h windows.Handle
+	h     windows.Handle
+	taken bool // set offline by us
+}
+
+// Contents describes the drives on a disk, for the user to recognize it.
+func Contents(n int) ([]string, error) {
+	volumes, err := volumesOf(n)
+	if err != nil {
+		return nil, err
+	}
+
+	var found []string
+
+	for _, at := range slices.Sorted(maps.Keys(volumes)) {
+		v := volumes[at]
+		name := make([]uint16, windows.MAX_PATH+1)
+		label := ""
+
+		if p, err := windows.UTF16PtrFromString(strings.TrimSuffix(v.name, `\`) + `\`); err == nil &&
+			windows.GetVolumeInformation(p, &name[0], uint32(len(name)), nil, nil, nil, nil, 0) == nil {
+			label = windows.UTF16ToString(name)
+		}
+
+		found = append(found, strings.Join(strings.Fields(fmt.Sprintf("%s %s %q", v.drive, v.fileSystem, label)), " "))
+	}
+
+	return found, nil
+}
+
+// inUse reports whether Windows or this program runs from a disk.
+func inUse(n int) error {
+	windowsDir, err := windows.GetSystemWindowsDirectory()
+	if err != nil {
+		return err
+	}
+
+	program, err := os.Executable()
+	if err != nil {
+		return err
+	}
+
+	for _, p := range []string{windowsDir, program} {
+		if len(p) < 2 || p[1] != ':' {
+			continue // on a network share
+		}
+
+		disk, _, err := volumePlace(`\\.\` + p[:2])
+		if disk == n {
+			return fmt.Errorf("disk %d: %w", n, ErrInUse)
+		}
+
+		// Installation media runs Windows from memory, as drive X, and this
+		// program can be on a CD. Neither is on a disk.
+		if err != nil && p == windowsDir && !strings.EqualFold(p[:2], "X:") {
+			return fmt.Errorf("find the disk of Windows: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// OpenAny opens a disk for writing whatever is on it, which is lost. It takes
+// the disk offline until Close, so that nothing else uses it.
+func OpenAny(n int) (_ *Target, err error) {
+	if err := inUse(n); err != nil {
+		return nil, err
+	}
+
+	d, err := describeDisk(n)
+	if err != nil {
+		return nil, fmt.Errorf("disk %d: %w", n, err)
+	}
+
+	if d.ReadOnly {
+		return nil, fmt.Errorf("disk %d is read-only", n)
+	}
+
+	h, err := open(diskPath(n), windows.GENERIC_READ|windows.GENERIC_WRITE)
+	if err != nil {
+		return nil, err
+	}
+
+	t := &Target{Disk: d, h: h}
+
+	if !d.Offline {
+		if err := t.setOffline(true); err != nil {
+			return nil, errors.Join(fmt.Errorf("take disk %d offline: %w", n, err), windows.CloseHandle(h))
+		}
+
+		t.taken = true
+	}
+
+	return t, nil
+}
+
+func (t *Target) setOffline(offline bool) error {
+	// SET_DISK_ATTRIBUTES
+	in := make([]byte, 40)
+	binary.LittleEndian.PutUint32(in, 40)
+	in[16] = 1 // change only this attribute
+
+	if offline {
+		in[8] = 1
+	}
+
+	_, err := control(t.h, ioctlSetAttributes, in, nil)
+
+	return err
 }
 
 // OpenBlank opens a disk for writing, if it has no partitions and its first and
-// last megabyte, where partition tables are, read as zeros.
+// last megabyte, where partition tables are, read as zeros but for a signature.
 func OpenBlank(n int) (_ *Target, err error) {
 	d, err := describeDisk(n)
 	if err != nil {
@@ -188,6 +303,11 @@ func OpenBlank(n int) (_ *Target, err error) {
 			return nil, fmt.Errorf("read disk %d: %w", n, err)
 		}
 
+		// Windows labels a new disk with a signature, without partitioning it.
+		if at == 0 {
+			clear(b[440:444])
+		}
+
 		if !allZero(b) {
 			return nil, fmt.Errorf("disk %d: %w: it has data at %d", n, ErrNotBlank, at)
 		}
@@ -210,5 +330,14 @@ func (t *Target) WriteAt(b []byte, at int64) (int, error) { return handleIO(t.h)
 // Flush makes sure that what was written is on the disk.
 func (t *Target) Flush() error { return windows.FlushFileBuffers(t.h) }
 
-// Close closes the disk.
-func (t *Target) Close() error { return windows.CloseHandle(t.h) }
+// Close closes the disk, and has Windows look at what is on it now.
+func (t *Target) Close() error {
+	var err error
+
+	if t.taken {
+		_, err = control(t.h, ioctlUpdateDisk, nil, nil)
+		err = errors.Join(err, t.setOffline(false))
+	}
+
+	return errors.Join(err, windows.CloseHandle(t.h))
+}
