@@ -19,6 +19,7 @@ import (
 
 	"shadowvault/internal/config"
 	"shadowvault/internal/ipc"
+	"shadowvault/internal/repo"
 )
 
 // Backend is what the page can call.
@@ -100,14 +101,39 @@ func (b *Backend) PickFile(title string) (string, error) {
 
 // PickNewFile asks for the name of a virtual disk to create.
 func (b *Backend) PickNewFile(name string) (string, error) {
-	d := b.app.Dialog.SaveFile().SetFilename(name).AddFilter("Virtual disk", "*.vhdx")
+	return b.pickNew(name, "Virtual disk", ".vhdx")
+}
+
+// SaveRecoveryFile makes a recovery file and asks where to save it. The result
+// is empty if the user cancels.
+func (b *Backend) SaveRecoveryFile(ctx context.Context, password string) (string, error) {
+	var data []byte
+	if err := ipc.Call(ctx, ipc.RecoveryFile, password, &data); err != nil {
+		return "", err
+	}
+
+	host, err := os.Hostname()
+	if err != nil {
+		host = "computer"
+	}
+
+	path, err := b.pickNew(strings.ToLower(host)+repo.RecoveryExt, "ShadowVault recovery file", repo.RecoveryExt)
+	if err != nil || path == "" {
+		return "", err
+	}
+
+	return path, os.WriteFile(path, data, 0o600)
+}
+
+func (b *Backend) pickNew(name, kind, ext string) (string, error) {
+	d := b.app.Dialog.SaveFile().SetFilename(name).AddFilter(kind, "*"+ext)
 	if w := b.app.Window.Current(); w != nil {
 		d.AttachToWindow(w)
 	}
 
 	path, err := picked(d.PromptForSingleSelection())
-	if err == nil && path != "" && !strings.EqualFold(filepath.Ext(path), ".vhdx") {
-		path += ".vhdx"
+	if err == nil && path != "" && !strings.EqualFold(filepath.Ext(path), ext) {
+		path += ext
 	}
 
 	return path, err

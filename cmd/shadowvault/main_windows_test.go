@@ -16,6 +16,8 @@ import (
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/sys/windows"
+
+	"shadowvault/internal/repo"
 )
 
 // TestCommands runs the real program through a whole backup cycle.
@@ -118,6 +120,26 @@ func TestCommands(t *testing.T) {
 	sv(0, "Would delete 1", "prune", "-dry-run")
 	sv(0, "Deleted 1", "prune")
 	sv(0, "No problems found", "verify", "-full")
+
+	saved := filepath.Join(dir, "pc.shadowvault")
+	sv(0, "Saved", "recovery-file", saved)
+	sv(1, "exists", "recovery-file", saved)
+
+	data, err := os.ReadFile(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dst, err := repo.ReadRecoveryFile(data, "cli-test-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if r, err := repo.OpenOnce(t.Context(), dst, "cli-test-only"); err != nil {
+		t.Errorf("open the repository with the recovery file: %v", err)
+	} else {
+		r.Close(t.Context()) //nolint:errcheck
+	}
 
 	if err := os.WriteFile(filepath.Join(src, "second.txt"), []byte("changed since the last backup"), 0o644); err != nil {
 		t.Fatal(err)

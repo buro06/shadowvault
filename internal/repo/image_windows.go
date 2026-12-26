@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -253,16 +254,9 @@ func (r *Repo) restoreImage(ctx context.Context, man *snapshot.Manifest, target 
 		return err
 	}
 
-	var (
-		total int64
-		done  atomic.Int64
-	)
+	var done atomic.Int64
 
-	for _, p := range layout.Partitions {
-		for _, s := range p.Segments {
-			total += p.SegmentLen(s)
-		}
-	}
+	total := layout.Saved()
 
 	if err := layout.Restore(ctx, disk, disk.Size, true, open, func(n int64) {
 		if n := done.Add(n); onProgress != nil {
@@ -273,6 +267,27 @@ func (r *Repo) restoreImage(ctx context.Context, man *snapshot.Manifest, target 
 	}
 
 	return disk.Close()
+}
+
+// RestoreToDisk replaces everything on a disk by a system image, and reads it
+// back to compare. If it fails, no partitions are left on the disk.
+func RestoreToDisk(ctx context.Context, layout *image.Layout, open image.Opener, disk *image.Target, onProgress func(RestoreProgress)) error {
+	var (
+		mu sync.Mutex
+		p  = RestoreProgress{TotalBytes: layout.Saved()}
+	)
+
+	return disk.Restore(ctx, layout, open, func(checking bool, n int64) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		if checking != p.Checking {
+			p.Checking, p.Bytes = checking, 0
+		}
+
+		p.Bytes += n
+		onProgress(p)
+	})
 }
 
 // OpenImage returns the layout of a system image, and access to its contents.

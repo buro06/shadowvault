@@ -158,6 +158,25 @@ func Open(ctx context.Context, local Local, password string) (*Repo, error) {
 	return &Repo{rep: rep, dir: filepath.Dir(local.ConfigFile), shadow: makeShadow}, nil
 }
 
+// OpenOnce opens a repository without setting it up on this computer. Nothing
+// stays on its disk, and there is no cache.
+func OpenOnce(ctx context.Context, dst SFTP, password string) (_ *Repo, err error) {
+	dir, err := os.MkdirTemp("", "shadowvault-")
+	if err != nil {
+		return nil, err
+	}
+
+	// The connection file holds the SSH password or key.
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+
+	local := Local{ConfigFile: filepath.Join(dir, "repo.config")}
+	if err := Connect(ctx, dst, local, password); err != nil {
+		return nil, err
+	}
+
+	return Open(ctx, local, password)
+}
+
 // OpenUncached is Open without the local cache, so that everything read comes
 // from the server. Full verification needs this to be meaningful.
 func OpenUncached(ctx context.Context, local Local, password string) (*Repo, error) {

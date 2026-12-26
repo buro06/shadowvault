@@ -250,6 +250,8 @@ func (c *Controller) Handle(_ context.Context, method string, params json.RawMes
 		return with(params, func(p repo.Retention) (none, error) {
 			return withRepo(c, true, func(r *repo.Repo) (none, error) { return none{}, r.SetRetention(ctx, p) })
 		})
+	case ipc.RecoveryFile:
+		return with(params, c.recoveryFile)
 	default:
 		return nil, fmt.Errorf("the service does not know %q; is it an older version?", method)
 	}
@@ -302,6 +304,37 @@ func (c *Controller) setPassword(password string) error {
 	c.log.Info("repository password stored")
 
 	return nil
+}
+
+// recoveryFile asks for the password even though the service knows it, so that
+// nobody finds out that they have lost it when they need the file.
+func (c *Controller) recoveryFile(password string) ([]byte, error) {
+	local, err := config.Existing()
+	if err != nil {
+		return nil, err
+	}
+
+	// The stored password has been checked against the repository.
+	stored, err := config.Password()
+	if err != nil {
+		if err := c.setPassword(password); err != nil {
+			return nil, err
+		}
+	} else if password != stored {
+		return nil, repo.ErrWrongPassword
+	}
+
+	dst, err := repo.Destination(local)
+	if err != nil {
+		return nil, err
+	}
+
+	data, err := repo.NewRecoveryFile(dst, password)
+	if err == nil {
+		c.log.Info("recovery file made")
+	}
+
+	return data, err
 }
 
 func (c *Controller) createKey() (Key, error) {

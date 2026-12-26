@@ -561,6 +561,25 @@ function drawRestoreStatus() {
 
 // ---- Settings ------------------------------------------------------------
 
+function recoveryDialog() {
+  openDialog("Save a recovery file", (error, close) => {
+    const password = h("input", { id: "recovery-password", type: "password", required: true, autocomplete: "off" });
+    return [
+      h("p", {}, "Type the repository password. The file is encrypted with it, and you need both the file and the password for a recovery."),
+      field("Repository password", password),
+      error,
+      h("div", { class: "row end" }, h("button", { type: "button", onclick: close }, "Cancel"),
+        h("button", { class: "primary", id: "save-recovery", onclick: (e) => {
+          if (!e.target.form.reportValidity()) return;
+          act(e.target, error, async () => {
+            const path = await backend("SaveRecoveryFile", password.value);
+            if (path) { close(); toast("Saved " + path); }
+          });
+        } }, "Save")),
+    ];
+  });
+}
+
 function settingsView() {
   const d = status.destination;
   const keep = h("div", {}, h("p", { class: "muted" }, "Loading…"));
@@ -579,6 +598,9 @@ function settingsView() {
       h("button", { id: "disconnect", onclick: () => confirmDialog("Use a different server?",
         "This computer forgets the current repository and its password. The backups on the server stay, and you can connect to them again with the password. No backups are made until you connect to a repository.",
         "Disconnect", () => service("disconnect")) }, "Use a different server")),
+    h("section", { class: "panel" }, h("h3", {}, "Recovery file"),
+      h("p", { class: "muted" }, "If this computer breaks down, the ShadowVault recovery program uses this file to reach your backups. It holds the server's details and the SSH key, encrypted with the repository password. Keep it on a USB stick or another computer, not only on this one."),
+      h("button", { id: "recovery-file", onclick: recoveryDialog }, "Save a recovery file")),
     h("section", { class: "panel" }, h("h3", {}, "Tray icon"),
       h("label", { class: "check" }, auto, "Show it when I sign in to Windows, to warn me about failed backups")),
   ];

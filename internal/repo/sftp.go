@@ -31,9 +31,11 @@ type SFTP struct {
 	User    string `json:"user"`
 	KeyFile string `json:"keyFile"` // absolute path to a private key
 	Path    string `json:"path"`    // absolute path on the server
-	// Password logs in without a key file. It is meant for recovery: Connect
-	// writes it into the connection file, which must then not outlive the program.
+	// Password logs in without a key, and Key is a private key itself, used in
+	// place of KeyFile. Both are meant for recovery, with OpenOnce: Connect would
+	// write them into the connection file.
 	Password string `json:"-"`
+	Key      string `json:"-"`
 	// HostKeys pins the server, each in authorized_keys form: "ssh-ed25519 AAAA...".
 	// List every key the server has: Kopia lets the server and client negotiate
 	// the key type, so pinning just one type can reject the genuine server.
@@ -61,6 +63,7 @@ func (s SFTP) options() *sftp.Options {
 		Username:       s.User,
 		Keyfile:        s.KeyFile,
 		Password:       s.Password,
+		KeyData:        s.Key,
 		Path:           s.Path,
 		KnownHostsData: known.String(),
 	}
@@ -87,9 +90,13 @@ func (s SFTP) clientConfig() (*ssh.ClientConfig, error) {
 	auth := ssh.Password(s.Password)
 
 	if s.Password == "" {
-		pem, err := os.ReadFile(s.KeyFile)
-		if err != nil {
-			return nil, fmt.Errorf("SSH key: %w", err)
+		pem := []byte(s.Key)
+
+		if s.Key == "" {
+			var err error
+			if pem, err = os.ReadFile(s.KeyFile); err != nil {
+				return nil, fmt.Errorf("SSH key: %w", err)
+			}
 		}
 
 		signer, err := ssh.ParsePrivateKey(pem)
@@ -236,6 +243,44 @@ func CheckDestination(ctx context.Context, local Local) error {
 	}
 
 	return dst.Check(ctx)
+}
+
+// ErrPassphrase means that a private key needs its passphrase, or another one.
+var ErrPassphrase = errors.New("the SSH key is protected by a passphrase")
+
+// LoadKey reads a private key file for SFTP.Key.
+func LoadKey(file, passphrase string) (string, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return "", err
+	}
+
+	missing := (*ssh.PassphraseMissingError)(nil)
+
+	_, err = ssh.ParseRawPrivateKey(data)
+	if err == nil {
+		return string(data), nil
+	}
+
+	if !errors.As(err, &missing) {
+		return "", fmt.Errorf("%s is not a private SSH key: %w", file, err)
+	}
+
+	if passphrase == "" {
+		return "", ErrPassphrase
+	}
+
+	key, err := ssh.ParseRawPrivateKeyWithPassphrase(data, []byte(passphrase))
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrPassphrase, err)
+	}
+
+	block, err := ssh.MarshalPrivateKey(key, "")
+	if err != nil {
+		return "", err
+	}
+
+	return string(pem.EncodeToMemory(block)), nil
 }
 
 // CreateKey makes a new SSH key pair in file, unless it exists, and returns the

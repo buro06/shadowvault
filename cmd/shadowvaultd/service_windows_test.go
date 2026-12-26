@@ -256,6 +256,17 @@ func TestService(t *testing.T) {
 		t.Error("an administrator could decrypt the stored password")
 	}
 
+	var saved []byte
+	if err := ipc.Call(t.Context(), ipc.RecoveryFile, "wrong", &saved); err == nil || !strings.Contains(err.Error(), "wrong repository password") {
+		t.Errorf("a recovery file with a wrong password: %v", err)
+	}
+
+	if err := ipc.Call(t.Context(), ipc.RecoveryFile, "service-test-only", &saved); err != nil {
+		t.Error(err)
+	} else if d, err := repo.ReadRecoveryFile(saved, "service-test-only"); err != nil || d.Key == "" || d.Host == "" || len(d.HostKeys) == 0 {
+		t.Errorf("recovery file: %v", err)
+	}
+
 	// Cut the connection while the big file is uploading. This outage is short,
 	// so the backup itself must carry on.
 	before := link.uploaded()

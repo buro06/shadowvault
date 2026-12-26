@@ -1,12 +1,15 @@
 package repo
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/pem"
 	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -87,11 +90,13 @@ func passwordServer(t *testing.T, user, password string) SFTP {
 	}
 }
 
-func TestPasswordLoginWithoutCache(t *testing.T) {
+func TestOpenOnce(t *testing.T) {
 	ctx := t.Context()
 	dst := passwordServer(t, "someone", "ssh-secret")
-	dir := t.TempDir()
-	local := Local{ConfigFile: filepath.Join(dir, "repo.config")}
+	local := Local{ConfigFile: filepath.Join(t.TempDir(), "repo.config")}
+
+	temp := t.TempDir()
+	t.Setenv("TMP", temp)
 
 	wrong := dst
 	wrong.Password = "other"
@@ -104,26 +109,122 @@ func TestPasswordLoginWithoutCache(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r, err := Open(ctx, local, "repo-secret")
+	if _, err := OpenOnce(ctx, dst, "other"); !errors.Is(err, ErrWrongPassword) {
+		t.Errorf("wrong repository password: %v", err)
+	}
+
+	r, err := OpenOnce(ctx, dst, "repo-secret")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// The connection file holds the SSH password; what is open works without it.
-	if err := os.Remove(local.ConfigFile); err != nil {
-		t.Fatal(err)
+	left, err := os.ReadDir(temp)
+	if err != nil || len(left) > 0 {
+		t.Errorf("left on disk while open: %v, %v", left, err)
 	}
 
 	if _, err := r.Snapshots(ctx); err != nil {
-		t.Fatal(err)
+		t.Error(err)
 	}
 
 	if err := r.Close(ctx); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestRecoveryFile(t *testing.T) {
+	dst := passwordServer(t, "backup-user", "unused")
+	dst.Password = ""
+	dst.KeyFile = filepath.Join(t.TempDir(), "id")
+
+	if _, err := CreateKey(dst.KeyFile); err != nil {
 		t.Fatal(err)
 	}
 
-	left, err := os.ReadDir(dir)
-	if err != nil || len(left) > 0 {
-		t.Fatalf("left on disk: %v, %v", left, err)
+	key, err := os.ReadFile(dst.KeyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := NewRecoveryFile(dst, "repo-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, s := range []string{"repo-secret", dst.Host, dst.User, dst.Path, "PRIVATE KEY"} {
+		if strings.Contains(string(data), s) {
+			t.Errorf("the file shows %q", s)
+		}
+	}
+
+	got, err := ReadRecoveryFile(data, "repo-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := dst
+	want.KeyFile, want.Key = "", string(key)
+
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+
+	if _, err := got.clientConfig(); err != nil {
+		t.Errorf("the key cannot be used: %v", err)
+	}
+
+	if _, err := ReadRecoveryFile(data, "other"); !errors.Is(err, ErrWrongPassword) {
+		t.Errorf("wrong password: %v", err)
+	}
+
+	for i := 0; i < len(data); i += 7 {
+		bad := bytes.Clone(data)
+		bad[i] ^= 1
+
+		if d, err := ReadRecoveryFile(bad, "repo-secret"); err == nil && !reflect.DeepEqual(d, want) {
+			t.Fatalf("damage at byte %d gave a different destination", i)
+		}
+	}
+
+	for _, bad := range [][]byte{nil, data[:len(data)/2], []byte("{}"), []byte("hello")} {
+		if _, err := ReadRecoveryFile(bad, "repo-secret"); !errors.Is(err, ErrDamagedFile) {
+			t.Errorf("damaged file: %v", err)
+		}
+	}
+}
+
+func TestLoadKey(t *testing.T) {
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	block, err := ssh.MarshalPrivateKeyWithPassphrase(private, "", []byte("phrase"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	file := filepath.Join(t.TempDir(), "id")
+	write(t, file, pem.EncodeToMemory(block))
+
+	for _, wrong := range []string{"", "other"} {
+		if _, err := LoadKey(file, wrong); !errors.Is(err, ErrPassphrase) {
+			t.Errorf("passphrase %q: %v", wrong, err)
+		}
+	}
+
+	key, err := LoadKey(file, "phrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ssh.ParsePrivateKey([]byte(key)); err != nil {
+		t.Error(err)
+	}
+
+	write(t, file, []byte("not a key"))
+
+	if _, err := LoadKey(file, ""); err == nil || errors.Is(err, ErrPassphrase) {
+		t.Errorf("not a key: %v", err)
 	}
 }

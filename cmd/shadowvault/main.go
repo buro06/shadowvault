@@ -40,6 +40,8 @@ const usage = `Usage: shadowvault <command> [options]
   retention  show or change how many snapshots are kept
   prune      delete snapshots that retention does not keep, and free space
   verify     check the repository
+  recovery-file
+             save what shadowvault-recovery needs to reach the server
 
 Scheduled backups, which need the service (see shadowvaultd):
 
@@ -91,6 +93,8 @@ func run(ctx context.Context, args []string) error {
 		"retention": retention,
 		"prune":     prune,
 		"verify":    verify,
+
+		"recovery-file": recoveryFile,
 
 		"password":   givePassword,
 		"job":        saveJob,
@@ -473,6 +477,61 @@ func restore(ctx context.Context, args []string) error {
 
 		return printProblems("were restored without all of their permissions, attributes or streams", problems)
 	})
+}
+
+func recoveryFile(ctx context.Context, args []string) error {
+	pos, err := parse(flag.NewFlagSet("recovery-file", flag.ContinueOnError), args, "file"+repo.RecoveryExt)
+	if err != nil {
+		return err
+	}
+
+	name := pos[0]
+	if !strings.EqualFold(filepath.Ext(name), repo.RecoveryExt) {
+		name += repo.RecoveryExt // shadowvault-recovery looks for these
+	}
+
+	local, err := config.Existing()
+	if err != nil {
+		return err
+	}
+
+	password, err := readPassword(false)
+	if err != nil {
+		return err
+	}
+
+	dst, err := repo.Destination(local)
+	if err != nil {
+		return err
+	}
+
+	r, err := repo.Open(ctx, local, password) // checks the password
+	if err != nil {
+		return err
+	}
+
+	if err := r.Close(ctx); err != nil {
+		return err
+	}
+
+	data, err := repo.NewRecoveryFile(dst, password)
+	if err != nil {
+		return err
+	}
+
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+
+	_, err = f.Write(data)
+	if err := errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+
+	fmt.Printf("Saved %s.\nKeep it somewhere other than this computer. Together with the repository password\nit gives full access to your backups; without the password it is of no use.\n", name)
+
+	return nil
 }
 
 func retention(ctx context.Context, args []string) error {

@@ -64,6 +64,36 @@ func (p Partition) SegmentLen(i int) int64 {
 	return min(SegmentSize, p.Size-int64(i)*SegmentSize)
 }
 
+// Saved is how much of the disk is in the image: Used, and the free space around.
+func (l *Layout) Saved() (n int64) {
+	for _, p := range l.Partitions {
+		for _, s := range p.Segments {
+			n += p.SegmentLen(s)
+		}
+	}
+
+	return n
+}
+
+// Fits reports whether the image can be restored to such a disk.
+func (l *Layout) Fits(size int64, sector int) error {
+	if err := l.Validate(); err != nil {
+		return err
+	}
+
+	if len(l.Partitions) == 0 {
+		return errors.New("the image is empty")
+	}
+
+	if sector != l.SectorSize {
+		return fmt.Errorf("the disk has sectors of %d bytes, and the original had %d: Windows could not start from it", sector, l.SectorSize)
+	}
+
+	_, err := l.tables(size)
+
+	return err
+}
+
 // Used is how much data the image holds.
 func (l *Layout) Used() (n int64) {
 	for _, p := range l.Partitions {

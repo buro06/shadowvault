@@ -2,6 +2,8 @@ package image
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 
 	"golang.org/x/sys/windows"
 )
@@ -237,6 +240,10 @@ func OpenAny(n int) (_ *Target, err error) {
 
 	t := &Target{Disk: d, h: h}
 
+	if d.Size < 2*blockSize {
+		return nil, errors.Join(fmt.Errorf("disk %d is too small", n), windows.CloseHandle(h))
+	}
+
 	if !d.Offline {
 		if err := t.setOffline(true); err != nil {
 			return nil, errors.Join(fmt.Errorf("take disk %d offline: %w", n, err), windows.CloseHandle(h))
@@ -263,9 +270,9 @@ func (t *Target) setOffline(offline bool) error {
 	return err
 }
 
-// OpenBlank opens a disk for writing, if it has no partitions and its first and
+// OpenBlank is OpenAny for a disk that has no partitions, and whose first and
 // last megabyte, where partition tables are, read as zeros but for a signature.
-func OpenBlank(n int) (_ *Target, err error) {
+func OpenBlank(n int) (*Target, error) {
 	d, err := describeDisk(n)
 	if err != nil {
 		return nil, fmt.Errorf("disk %d: %w", n, err)
@@ -275,45 +282,122 @@ func OpenBlank(n int) (_ *Target, err error) {
 		return nil, fmt.Errorf("disk %d: %w: it has a partition table (%s)", n, ErrNotBlank, d.Style)
 	}
 
-	if d.ReadOnly {
-		return nil, fmt.Errorf("disk %d is read-only", n)
-	}
-
-	h, err := open(diskPath(n), windows.GENERIC_READ|windows.GENERIC_WRITE)
+	t, err := OpenAny(n)
 	if err != nil {
 		return nil, err
 	}
 
-	t := &Target{Disk: d, h: h}
-
-	defer func() {
-		if err != nil {
-			windows.CloseHandle(h) //nolint:errcheck
-		}
-	}()
-
-	if d.Size < 2*blockSize {
-		return nil, fmt.Errorf("disk %d is too small", n)
-	}
-
 	b := make([]byte, blockSize)
 
-	for _, at := range []int64{0, d.Size/int64(d.SectorSize)*int64(d.SectorSize) - blockSize} {
+	for i, at := range t.ends() {
 		if _, err := t.ReadAt(b, at); err != nil {
-			return nil, fmt.Errorf("read disk %d: %w", n, err)
+			return nil, errors.Join(fmt.Errorf("read disk %d: %w", n, err), t.Close())
 		}
 
 		// Windows labels a new disk with a signature, without partitioning it.
-		if at == 0 {
+		if i == 0 {
 			clear(b[440:444])
 		}
 
 		if !allZero(b) {
-			return nil, fmt.Errorf("disk %d: %w: it has data at %d", n, ErrNotBlank, at)
+			return nil, errors.Join(fmt.Errorf("disk %d: %w: it has data at %d", n, ErrNotBlank, at), t.Close())
 		}
 	}
 
 	return t, nil
+}
+
+// ends is where the first and the last megabyte are.
+func (t *Target) ends() []int64 {
+	sector := int64(t.SectorSize)
+	return []int64{0, t.Size/sector*sector - blockSize}
+}
+
+// wipeEnds removes any partition table.
+func (t *Target) wipeEnds() error {
+	for _, at := range t.ends() {
+		if _, err := t.WriteAt(zeros[:], at); err != nil {
+			return fmt.Errorf("remove the partition table: %w", err)
+		}
+	}
+
+	return t.Flush()
+}
+
+// recorder remembers what was written where.
+type recorder struct {
+	*Target
+
+	mu   sync.Mutex
+	sums map[int64]sum
+}
+
+type sum struct {
+	size int
+	hash [sha256.Size]byte
+}
+
+func (r *recorder) WriteAt(b []byte, at int64) (int, error) {
+	s := sum{len(b), sha256.Sum256(b)}
+
+	r.mu.Lock()
+	r.sums[at] = s
+	r.mu.Unlock()
+
+	return r.Target.WriteAt(b, at)
+}
+
+// Restore replaces everything on the disk by an image, and then reads back all
+// that was written. If it fails, the disk is left without a partition table, so
+// that it cannot be mistaken for a complete one. onProgress gets the number of
+// bytes just dealt with, from several goroutines, first written and then checked.
+func (t *Target) Restore(ctx context.Context, l *Layout, open Opener, onProgress func(checking bool, n int64)) (err error) {
+	if err := l.Fits(t.Size, t.SectorSize); err != nil {
+		return err
+	}
+
+	// The old table goes first: the disk's contents are lost from here on.
+	if err := t.wipeEnds(); err != nil {
+		return err
+	}
+
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, t.wipeEnds())
+		}
+	}()
+
+	r := &recorder{Target: t, sums: map[int64]sum{}}
+
+	// The disk is not known to be blank between its ends.
+	if err := l.Restore(ctx, r, t.Size, false, retrying(open), func(n int64) { onProgress(false, n) }); err != nil {
+		return err
+	}
+
+	if err := t.Flush(); err != nil {
+		return err
+	}
+
+	buf := make([]byte, max(blockSize, maxHead))
+
+	for _, at := range slices.Sorted(maps.Keys(r.sums)) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		s := r.sums[at]
+		if _, err := t.ReadAt(buf[:s.size], at); err != nil {
+			return fmt.Errorf("read the disk back at %d: %w", at, err)
+		}
+
+		if sha256.Sum256(buf[:s.size]) != s.hash {
+			return fmt.Errorf("the disk is unreliable: it does not hold at %d what was written there", at)
+		}
+
+		onProgress(true, int64(s.size))
+	}
+
+	return nil
 }
 
 var (

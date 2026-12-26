@@ -77,7 +77,7 @@ restored. `shadowvault <command> -h` lists the options.
 ### System images (experimental)
 
 Starting a computer from a restored image has not been tested yet, so do not rely
-on images alone.
+on images alone. See "Recovery" for restoring one to a disk.
 
     shadowvault backup -system-image
     shadowvault restore <snapshot> D:\restored\pc.vhdx
@@ -88,6 +88,7 @@ the EFI, Windows and recovery partitions. Double-clicking the restored `.vhdx`
 in Windows opens it as a drive. On the computer it came from, Windows may keep it
 offline, because two disks then have the same identity.
 
+### Scheduled backups
 
 These are run by a Windows service, installed and controlled as administrator:
 
@@ -119,6 +120,38 @@ with full rights over the computer.
 The service stores the repository password encrypted by Windows for the system
 account, so other accounts cannot read it. Someone with administrator rights
 over the computer can still get it.
+
+## Recovery (experimental)
+
+`shadowvault-recovery.exe` restores a system image straight to a disk, on a
+computer that has no working Windows. It is one file without any settings.
+
+Beforehand, save a recovery file in the app under Settings, or with
+`shadowvault recovery-file E:\pc`. It holds the server's details and the SSH key,
+encrypted with the repository password. Keep it away from the computer, and
+remember the password: a recovery always needs it.
+
+1. Make a Windows 11 installation USB stick with Microsoft's tool, and copy
+   `shadowvault-recovery.exe` and the recovery file onto it.
+2. Start the computer from it. At the first screen press Shift+F10 (on some
+   laptops Shift+Fn+F10), and type `D:\shadowvault-recovery`. If it is not on D,
+   try other letters.
+3. Choose the recovery file, or type the server's details and use an SSH password
+   or key file. Then choose the image and the disk, and type `ERASE` and the
+   disk's number.
+
+- **Everything on the chosen disk is lost.** Only blank disks are accepted, unless
+  the program is started with `-disk 1 -force`, for example, for disk 1. It still
+  shows what is on it and asks once. Numbers can differ from those in Windows.
+- The disk must have room for the original's partitions, and the same sector size.
+- All that was written is read back and compared. If anything goes wrong, or the
+  power goes, the disk has no partition table rather than an incomplete Windows.
+- It needs a wired network. Drivers for network and storage can be loaded.
+- Windows may not start on very different hardware.
+- The installation media restarts by itself after 72 hours.
+- Servers that ask for a second step, such as a code, are not supported.
+- Whoever has the recovery file and the repository password has the backups. If it
+  is lost, remove its key from the server's `authorized_keys`.
 
 ### Repository password
 

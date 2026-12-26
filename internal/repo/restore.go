@@ -155,6 +155,8 @@ type RestoreProgress struct {
 	Bytes      int64 `json:"bytes"`
 	TotalFiles int64 `json:"totalFiles"` // found so far, still growing at first
 	TotalBytes int64 `json:"totalBytes"`
+	// Checking means that all is written, and Bytes counts what was read back.
+	Checking bool `json:"checking,omitempty"`
 }
 
 // Restore writes a snapshot, or the item at subpath within it, into the folder
