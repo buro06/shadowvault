@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -39,6 +40,9 @@ type Shadow struct {
 	// Path is where the file or folder is found inside the shadow copy. For the
 	// root of a volume it ends in a backslash.
 	Path string
+	// Devices are the shadow copies made by CreateForImage, in the order asked
+	// for, without a backslash at the end.
+	Devices []string
 	// Warnings lists applications that did not prepare their data. Their files
 	// are saved as they would be found after a power failure.
 	Warnings []string
@@ -58,6 +62,24 @@ func Create(ctx context.Context, path string) (*Shadow, error) {
 		return nil, err
 	}
 
+	s, err := createSet(ctx, []string{volume}, false)
+	if err != nil {
+		return nil, err
+	}
+
+	s.Path = s.Devices[0] + `\` + rel
+
+	return s, nil
+}
+
+// CreateForImage makes shadow copies of volumes, given as \\?\Volume{...}\, at
+// one moment. Unlike Create it keeps files that Windows normally drops from
+// shadow copies because they can be recreated, such as Outlook's .ost files.
+func CreateForImage(ctx context.Context, volumes []string) (*Shadow, error) {
+	return createSet(ctx, volumes, true)
+}
+
+func createSet(ctx context.Context, volumes []string, everything bool) (*Shadow, error) {
 	if err := initCOM(); err != nil {
 		return nil, err
 	}
@@ -66,9 +88,8 @@ func Create(ctx context.Context, path string) (*Shadow, error) {
 	defer createMu.Unlock()
 
 	for start := time.Now(); ; {
-		s, err := create(ctx, volume)
+		s, err := create(ctx, volumes, everything)
 		if err == nil {
-			s.Path += rel
 			return s, nil
 		}
 
@@ -142,7 +163,7 @@ func longPath(path string) string {
 	}
 }
 
-func create(ctx context.Context, volume string) (_ *Shadow, err error) {
+func create(ctx context.Context, volumes []string, everything bool) (_ *Shadow, err error) {
 	ctx, cancel := context.WithTimeout(ctx, createTimeout)
 	defer cancel()
 
@@ -163,11 +184,6 @@ func create(ctx context.Context, volume string) (_ *Shadow, err error) {
 		}
 	}()
 
-	vol, err := windows.UTF16PtrFromString(volume)
-	if err != nil {
-		return nil, err
-	}
-
 	const (
 		contextBackup = 0 // applications take part; deleted when released
 		backupCopy    = 5 // does not affect other backup programs' history
@@ -185,24 +201,37 @@ func create(ctx context.Context, volume string) (_ *Shadow, err error) {
 		return nil, err
 	}
 
+	if everything {
+		if err := b.call("keep all files", vtDisableWriterClasses, &optimizationWriter, 1); err != nil {
+			return nil, err
+		}
+	}
+
 	if err := b.async(ctx, "ask applications to take part", vtGatherWriterMetadata); err != nil {
 		return nil, err
 	}
 
 	var (
-		none, id  windows.GUID
-		s         = &Shadow{b: b}
-		supported int32
+		none windows.GUID
+		s    = &Shadow{b: b}
+		vols = make([]*uint16, len(volumes))
+		ids  = make([]windows.GUID, len(volumes))
 	)
 
-	err = b.call("check the drive", vtIsVolumeSupported, none, vol, &supported)
-	if err != nil {
-		return nil, err
-	}
+	for i, volume := range volumes {
+		if vols[i], err = windows.UTF16PtrFromString(volume); err != nil {
+			return nil, err
+		}
 
-	// Windows claims to support FAT32, but then finds no room for the copy.
-	if supported == 0 || !preservesChanges(vol) {
-		return nil, ErrUnsupported
+		var supported int32
+		if err := b.call("check the drive", vtIsVolumeSupported, none, vols[i], &supported); err != nil {
+			return nil, err
+		}
+
+		// Windows claims to support FAT32, but then finds no room for the copy.
+		if supported == 0 || !preservesChanges(vols[i]) {
+			return nil, ErrUnsupported
+		}
 	}
 
 	if err := b.call("start", vtStartSnapshotSet, &s.set); err != nil {
@@ -211,8 +240,10 @@ func create(ctx context.Context, volume string) (_ *Shadow, err error) {
 
 	prepared = true
 
-	if err := b.call("add the drive", vtAddToSnapshotSet, vol, none, &id); err != nil {
-		return nil, err
+	for i, vol := range vols {
+		if err := b.call("add the drive", vtAddToSnapshotSet, vol, none, &ids[i]); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := b.async(ctx, "prepare applications", vtPrepareForBackup); err != nil {
@@ -227,13 +258,15 @@ func create(ctx context.Context, volume string) (_ *Shadow, err error) {
 		s.Warnings = []string{"could not check whether applications prepared their data: " + err.Error()}
 	}
 
-	var p snapshotProp
-	if err := b.call("find the result", vtGetSnapshotProperties, id, &p); err != nil {
-		return nil, err
-	}
+	for _, id := range ids {
+		var p snapshotProp
+		if err := b.call("find the result", vtGetSnapshotProperties, id, &p); err != nil {
+			return nil, err
+		}
 
-	s.Path = windows.UTF16PtrToString(p.DeviceObject) + `\`
-	procFreeProp.Call(uintptr(unsafe.Pointer(&p))) //nolint:errcheck
+		s.Devices = append(s.Devices, windows.UTF16PtrToString(p.DeviceObject))
+		procFreeProp.Call(uintptr(unsafe.Pointer(&p))) //nolint:errcheck
+	}
 
 	return s, nil
 }
@@ -273,22 +306,24 @@ func (s *Shadow) Close() error {
 // Check reports an error if the shadow copy has disappeared. Windows deletes
 // it early when it runs out of space to preserve the original data.
 func (s *Shadow) Check() error {
-	device := s.Path[:len(shadowPrefix)+strings.IndexByte(s.Path[len(shadowPrefix):], '\\')+1]
+	for _, device := range s.Devices {
+		d, err := os.Open(device + `\`)
+		if err == nil {
+			_, err = d.Readdirnames(1)
+			d.Close() //nolint:errcheck
+		}
 
-	d, err := os.Open(device)
-	if err == nil {
-		_, err = d.Readdirnames(1)
-		d.Close() //nolint:errcheck
-	}
-
-	if err != nil {
-		return fmt.Errorf("the shadow copy was lost during the backup, possibly because the drive is almost full: %w", err)
+		if err != nil && !errors.Is(err, io.EOF) { // which an empty drive gives
+			return fmt.Errorf("the shadow copy was lost during the backup, possibly because the drive is almost full: %w", err)
+		}
 	}
 
 	return nil
 }
 
-const shadowPrefix = `\\?\GLOBALROOT\Device\`
+// optimizationWriter deletes from a new shadow copy what the registry key
+// FilesNotToSnapshot lists.
+var optimizationWriter = windows.GUID{Data1: 0x4dc3bdd4, Data2: 0xab48, Data3: 0x4d07, Data4: [8]byte{0xad, 0xb0, 0x3b, 0xee, 0x29, 0x26, 0xfd, 0x7f}}
 
 // Positions in the IVssBackupComponents and IVssAsync method tables.
 const (
@@ -310,6 +345,7 @@ const (
 	vtDeleteSnapshots       = 39
 	vtGetSnapshotProperties = 42
 	vtIsVolumeSupported     = 44
+	vtDisableWriterClasses  = 45
 
 	vtAsyncCancel      = 3
 	vtAsyncWait        = 4

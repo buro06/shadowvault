@@ -98,3 +98,56 @@ func TestLocate(t *testing.T) {
 		t.Errorf("locate on a network drive: %v, want ErrUnsupported", err)
 	}
 }
+
+// Windows drops Outlook's .ost files from normal shadow copies. A system image
+// must have them.
+func TestImageKeepsOutlookFiles(t *testing.T) {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		t.Skip("needs administrator rights")
+	}
+
+	local, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := filepath.Join(local, "Microsoft", "Outlook")
+	if err := os.Mkdir(dir, 0o700); err == nil {
+		t.Cleanup(func() { os.Remove(dir) })
+	}
+
+	file := filepath.Join(dir, "shadowvault-test.ost")
+	if err := os.WriteFile(file, []byte("mail"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Remove(file) })
+
+	volume, rel, err := locate(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := CreateForImage(t.Context(), []string{volume})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if data, err := os.ReadFile(s.Devices[0] + `\` + rel); err != nil || string(data) != "mail" {
+		t.Errorf("in a shadow copy for images: %q, %v", data, err)
+	}
+
+	if err := errors.Join(s.Check(), s.Close()); err != nil {
+		t.Error(err)
+	}
+
+	// Shows that the test tests something.
+	s, err = Create(t.Context(), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	if _, err := os.Stat(s.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("in a normal shadow copy: %v, want it to be missing", err)
+	}
+}

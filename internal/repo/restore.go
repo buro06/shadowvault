@@ -87,6 +87,10 @@ func (r *Repo) List(ctx context.Context, id, subpath string) ([]Item, error) {
 		return nil, fmt.Errorf("load snapshot %s: %w", id, err)
 	}
 
+	if toSnapshot(man).Image {
+		return nil, ErrImage
+	}
+
 	root, err := snapshotfs.SnapshotRoot(r.rep, man)
 	if err != nil {
 		return nil, err
@@ -158,6 +162,9 @@ type RestoreProgress struct {
 // into target; a single file keeps its name. The returned problems are items
 // whose metadata could not be fully restored; a failure to restore any file's
 // contents is an error. onProgress may be nil.
+//
+// For a system image, target is instead a new virtual disk file, and subpath
+// must be empty.
 func (r *Repo) Restore(ctx context.Context, id, subpath, target string, onProgress func(RestoreProgress)) ([]Problem, error) {
 	ntfs.EnablePrivileges()
 
@@ -169,6 +176,14 @@ func (r *Repo) Restore(ctx context.Context, id, subpath, target string, onProgre
 	man, err := snapshot.LoadSnapshot(ctx, r.rep, manifest.ID(id))
 	if err != nil {
 		return nil, fmt.Errorf("load snapshot %s: %w", id, err)
+	}
+
+	if toSnapshot(man).Image {
+		if subpath != "" {
+			return nil, ErrImage
+		}
+
+		return nil, r.restoreImage(ctx, man, target, onProgress)
 	}
 
 	root, err := snapshotfs.SnapshotRoot(r.rep, man)

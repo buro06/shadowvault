@@ -312,7 +312,7 @@ function jobCard(j) {
     const p = running.progress;
     lines.push(h("progress", { "aria-label": "Backup in progress" }),
       h("div", {}, running.activity.charAt(0).toUpperCase() + running.activity.slice(1)),
-      p.files > 0 && h("div", { class: "muted" }, `${count(p.files, "file")}, ${size(p.bytes)} read, ${size(p.uploaded)} uploaded`));
+      p.bytes > 0 && h("div", { class: "muted" }, `${p.files ? count(p.files, "file") + ", " : ""}${size(p.bytes)} read, ${size(p.uploaded)} uploaded`));
   } else {
     if (s.error === "cancelled") lines.push(h("div", { class: "warn" }, `Cancelled ${when(time(s.lastEnd))}`));
     else if (s.error) lines.push(h("div", { class: "error" }, `Failed ${when(time(s.lastEnd))}: ${s.error}`));
@@ -333,6 +333,10 @@ function jobCard(j) {
     lines);
 }
 
+// Stands for the whole disk in a job's list of paths.
+const systemImage = "System image";
+const experimental = "This is experimental: starting a computer from a restored image has not been tested yet. Keep another backup of anything important.";
+
 function editJob(job) {
   const paths = [...(job?.paths || [])];
   const s = job?.schedule || { at: "02:00" };
@@ -341,8 +345,14 @@ function editJob(job) {
   openDialog(job ? "Edit backup" : "Add a backup", (error, close) => {
     const name = h("input", { id: "job-name", value: job?.name || "", required: true, maxLength: 80 });
     const list = h("ul", { class: "plain paths" });
-    const drawPaths = () => list.replaceChildren(...paths.map((p, i) => h("li", {}, h("span", { class: "path" }, p),
-      h("button", { type: "button", class: "link", "aria-label": `Remove ${p}`, onclick: () => { paths.splice(i, 1); drawPaths(); } }, "Remove"))));
+    const system = h("button", { type: "button", id: "add-system", onclick: () => { paths.push(systemImage); if (!name.value) name.value = systemImage; drawPaths(); } }, "Add the whole system");
+    const warning = h("p", { class: "warn" }, `A system image holds everything on the disk that Windows starts from. ${experimental}`);
+    const drawPaths = () => {
+      list.replaceChildren(...paths.map((p, i) => h("li", {}, h("span", { class: "path" }, p),
+        h("button", { type: "button", class: "link", "aria-label": `Remove ${p}`, onclick: () => { paths.splice(i, 1); drawPaths(); } }, "Remove"))));
+      system.disabled = paths.includes(systemImage);
+      warning.hidden = !system.disabled;
+    };
     const pick = (method, title) => async (e) => act(e.target, error, async () => {
       const p = await backend(method, title);
       if (p && !paths.some((q) => q.toLowerCase() === p.toLowerCase())) paths.push(p);
@@ -389,7 +399,7 @@ function editJob(job) {
       h("fieldset", {}, h("legend", {}, "What to back up"), list,
         h("div", { class: "row" },
           h("button", { type: "button", id: "add-folder", onclick: pick("PickFolder", "Choose a folder or drive to back up") }, "Add a folder"),
-          h("button", { type: "button", onclick: pick("PickFile", "Choose a file to back up") }, "Add a file"))),
+          h("button", { type: "button", onclick: pick("PickFile", "Choose a file to back up") }, "Add a file"), system), warning),
       field("Name", name),
       field("When", how), daysField, atField, hoursField,
       h("p", { class: "muted" }, "If the computer is off at that time, the backup runs shortly after it is back on."),
@@ -434,12 +444,12 @@ async function listSnapshots(box) {
   const show = () => table.replaceChildren(h("table", {},
     h("thead", {}, h("tr", {}, h("th", {}, "Saved"), h("th", { class: "num" }, "Files"), h("th", { class: "num" }, "Size"))),
     h("tbody", {}, all.filter((s) => sourceKey(s) === chosen).map((s) => h("tr", {},
-      h("td", { class: "name" }, h("button", { class: "link snapshot", onclick: () => { place = { snap: s, path: [] }; draw(true); } }, when(time(s.start))),
+      h("td", { class: "name" }, h("button", { class: "link snapshot", onclick: () => { if (s.image) { imageDialog(s); return; } place = { snap: s, path: [] }; draw(true); } }, when(time(s.start))),
         s.problemCount > 0 && h("div", {}, h("button", { class: "link", onclick: () => problems(s) }, `${count(s.problemCount, "item")} could not be saved`)),
         s.notes?.map((n) => h("div", { class: "muted" }, n))),
-      h("td", { class: "num" }, s.files.toLocaleString()), h("td", { class: "num" }, size(s.bytes)))))));
+      h("td", { class: "num" }, s.image ? "" : s.files.toLocaleString()), h("td", { class: "num" }, size(s.bytes)))))));
   show();
-  box.replaceChildren(field("Backed-up folder", select), table);
+  box.replaceChildren(field("Backed-up item", select), table);
 }
 
 function problemList(list, total) {
@@ -504,6 +514,28 @@ function restoreDialog(snap, path) {
   });
 }
 
+function imageDialog(snap) {
+  openDialog("Restore a system image", (error, close) => {
+    const target = h("input", { id: "target", required: true, spellcheck: false, placeholder: "Choose where to put it" });
+    const two = (n) => String(n).padStart(2, "0");
+    const d = new Date(snap.start);
+    return [
+      h("p", {}, `This writes the disk of ${snap.host}, as saved ${when(d)}, to a new virtual disk file. Double-click that file in Windows to open the disk and copy files from it. It needs about ${size(snap.bytes * 1.1)} of free space.`),
+      h("p", { class: "warn" }, experimental),
+      field("Into this new file", target),
+      h("button", { type: "button", onclick: (e) => act(e.target, error, async () => {
+        target.value = (await backend("PickNewFile", `${snap.host} ${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}.vhdx`)) || target.value;
+      }) }, "Choose a location"),
+      error,
+      h("div", { class: "row end" }, h("button", { type: "button", onclick: close }, "Cancel"),
+        h("button", { class: "primary", id: "start-restore", onclick: (e) => {
+          if (!e.target.form.reportValidity()) return;
+          act(e.target, error, async () => { await service("restore", { snapshot: snap.id, path: "", target: target.value.trim() }); close(); await refresh(); });
+        } }, "Restore")),
+    ];
+  });
+}
+
 let dismissed = "";
 
 function drawRestoreStatus() {
@@ -512,13 +544,13 @@ function drawRestoreStatus() {
   if (!r || r.started === dismissed) { at.replaceChildren(); return; }
   const p = r.progress;
   const target = r.request.target;
-  const done = `${count(p.files, "file")}, ${size(p.bytes)}`;
+  const done = p.files ? `${count(p.files, "file")}, ${size(p.bytes)}` : size(p.bytes);
 
   at.replaceChildren(h("div", { class: "panel" }, h("div", { class: "split" }, h("div", {},
     h("h3", { class: r.running ? "" : r.error ? "bad" : "good" }, r.running ? "Restoring" : r.error ? "The restore did not finish" : "Restored"),
     h("div", { class: "muted path" }, target),
     r.running && h("progress", { max: Math.max(p.totalBytes, 1), value: p.bytes, "aria-label": "Restore progress" }),
-    r.running ? h("div", { class: "muted" }, p.totalFiles ? `${done} of ${size(p.totalBytes)}` : "Opening the repository") : !r.error && h("div", {}, done),
+    r.running ? h("div", { class: "muted" }, p.totalBytes ? `${done} of ${size(p.totalBytes)}` : "Opening the repository") : !r.error && h("div", {}, done),
     r.error && h("div", { class: "error" }, r.error),
     r.problemCount > 0 && [h("div", { class: "warn" }, `${count(r.problemCount, "item was", "items were")} restored without all permissions or attributes:`), problemList(r.problems, r.problemCount)]),
     h("div", { class: "row" },

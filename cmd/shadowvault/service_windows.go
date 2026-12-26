@@ -11,6 +11,7 @@ import (
 
 	"shadowvault/internal/agent"
 	"shadowvault/internal/config"
+	"shadowvault/internal/image"
 	"shadowvault/internal/ipc"
 	"shadowvault/internal/schedule"
 )
@@ -73,6 +74,10 @@ func saveJob(ctx context.Context, args []string) error {
 		paths = append(paths, abs)
 
 		return err
+	})
+	fs.BoolFunc("system-image", "back up the whole disk that Windows starts from (experimental)", func(string) error {
+		paths = append(paths, image.System)
+		return nil
 	})
 	fs.IntVar(&s.EveryHours, "every", 0, "run every so many hours: 1, 2, 3, 4, 6, 8, 12 or 24")
 	fs.StringVar(&s.At, "at", "", "run at this time of day, such as 02:30")

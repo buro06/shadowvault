@@ -98,10 +98,30 @@ func (b *Backend) PickFile(title string) (string, error) {
 	return picked(b.dialog(title).CanChooseFiles(true).PromptForSingleSelection())
 }
 
-// OpenFolder shows a folder in Explorer.
+// PickNewFile asks for the name of a virtual disk to create.
+func (b *Backend) PickNewFile(name string) (string, error) {
+	d := b.app.Dialog.SaveFile().SetFilename(name).AddFilter("Virtual disk", "*.vhdx")
+	if w := b.app.Window.Current(); w != nil {
+		d.AttachToWindow(w)
+	}
+
+	path, err := picked(d.PromptForSingleSelection())
+	if err == nil && path != "" && !strings.EqualFold(filepath.Ext(path), ".vhdx") {
+		path += ".vhdx"
+	}
+
+	return path, err
+}
+
+// OpenFolder shows a folder in Explorer, or the one that a file is in.
 func (b *Backend) OpenFolder(path string) error {
-	if info, err := os.Stat(path); err != nil || !info.IsDir() {
-		return errors.New("this folder no longer exists")
+	info, err := os.Stat(path)
+	if err != nil {
+		return errors.New("it is no longer there")
+	}
+
+	if !info.IsDir() {
+		path = filepath.Dir(path)
 	}
 
 	return exec.Command("explorer.exe", path).Start()

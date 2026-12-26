@@ -18,6 +18,7 @@ import (
 	"golang.org/x/term"
 
 	"shadowvault/internal/config"
+	"shadowvault/internal/image"
 	"shadowvault/internal/repo"
 )
 
@@ -32,9 +33,10 @@ const usage = `Usage: shadowvault <command> [options]
 
   init       create a new repository on an SFTP server
   connect    use an existing repository from this computer
-  backup     back up a file or folder
+  backup     back up a file or folder, or the whole system
   snapshots  list snapshots
-  restore    restore a snapshot, or part of one, into an empty folder
+  restore    restore a snapshot, or part of one, into an empty folder;
+             a system image, into a new .vhdx file
   retention  show or change how many snapshots are kept
   prune      delete snapshots that retention does not keep, and free space
   verify     check the repository
@@ -333,14 +335,29 @@ func withRepo(ctx context.Context, open opener, f func(*repo.Repo) error) error 
 func backup(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("backup", flag.ContinueOnError)
 	quiet := fs.Bool("quiet", false, "do not show progress")
+	system := fs.Bool("system-image", false, "instead of a path, back up the whole disk that Windows starts from (experimental)")
 
-	paths, err := parse(fs, args, "path")
+	positional := []string{"path"}
+	if slices.Contains(args, "-system-image") || slices.Contains(args, "--system-image") {
+		positional = nil
+	}
+
+	paths, err := parse(fs, args, positional...)
 	if err != nil {
 		return err
 	}
 
+	if *system {
+		paths = []string{image.System}
+	}
+
 	progress := func(p repo.Progress) {
-		fmt.Fprintf(os.Stderr, "\r%d files, %s read, %s uploaded   ", p.Files, size(p.Bytes), size(p.Uploaded))
+		files := fmt.Sprintf("%d files, ", p.Files)
+		if *system {
+			files = ""
+		}
+
+		fmt.Fprintf(os.Stderr, "\r%s%s read, %s uploaded   ", files, size(p.Bytes), size(p.Uploaded))
 	}
 
 	if *quiet || !term.IsTerminal(int(os.Stderr.Fd())) {
@@ -357,7 +374,12 @@ func backup(ctx context.Context, args []string) error {
 			return err
 		}
 
-		fmt.Printf("Snapshot %s: %d files, %s, %s uploaded in %s\n", s.ID, s.Files, size(s.Bytes), size(s.Uploaded), s.End.Sub(s.Start).Round(time.Second))
+		what := fmt.Sprintf("%d files", s.Files)
+		if s.Image {
+			what = "system image"
+		}
+
+		fmt.Printf("Snapshot %s: %s, %s, %s uploaded in %s\n", s.ID, what, size(s.Bytes), size(s.Uploaded), s.End.Sub(s.Start).Round(time.Second))
 
 		for _, n := range s.Notes {
 			fmt.Println("Note:", n)
@@ -436,7 +458,7 @@ func restore(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
 	sub := fs.String("path", "", "restore only this file or folder within the snapshot")
 
-	pos, err := parse(fs, args, "snapshot", "target-folder")
+	pos, err := parse(fs, args, "snapshot", "target")
 	if err != nil {
 		return err
 	}

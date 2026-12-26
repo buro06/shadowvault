@@ -77,7 +77,8 @@ type Location struct {
 	Path     string `json:"path"`
 }
 
-// RestoreRequest restores into Target, which must be empty or not exist.
+// RestoreRequest restores into Target, which must be empty or not exist. For a
+// system image it is a new .vhdx file.
 type RestoreRequest struct {
 	Location
 
@@ -384,7 +385,7 @@ const maxProblems = 100
 
 func (c *Controller) startRestore(req RestoreRequest) error {
 	if !filepath.IsAbs(req.Target) {
-		return errors.New("choose a folder to restore to")
+		return errors.New("choose a folder to restore to, or for a system image a new file")
 	}
 
 	c.mu.Lock()

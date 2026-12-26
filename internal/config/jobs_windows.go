@@ -11,10 +11,12 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"shadowvault/internal/image"
 	"shadowvault/internal/schedule"
 )
 
-// Job is a set of files and folders that are backed up together.
+// Job is a set of files and folders that are backed up together. One of the
+// paths can be image.System.
 type Job struct {
 	ID       string            `json:"id"`
 	Name     string            `json:"name"`
@@ -34,7 +36,7 @@ func (j Job) Validate() error {
 
 	for _, p := range j.Paths {
 		// The service's own current folder means nothing to the user.
-		if !filepath.IsAbs(p) {
+		if p != image.System && !filepath.IsAbs(p) {
 			return fmt.Errorf("%s is not a full path", p)
 		}
 	}

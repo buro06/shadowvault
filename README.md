@@ -74,7 +74,20 @@ restored. `shadowvault <command> -h` lists the options.
     shadowvault prune [-dry-run]
     shadowvault verify [-full]
 
-### Scheduled backups
+### System images (experimental)
+
+Starting a computer from a restored image has not been tested yet, so do not rely
+on images alone.
+
+    shadowvault backup -system-image
+    shadowvault restore <snapshot> D:\restored\pc.vhdx
+    shadowvault job system -system-image -at 03:00
+
+An image holds the whole disk that Windows starts from: its partition table and
+the EFI, Windows and recovery partitions. Double-clicking the restored `.vhdx`
+in Windows opens it as a drive. On the computer it came from, Windows may keep it
+offline, because two disks then have the same identity.
+
 
 These are run by a Windows service, installed and controlled as administrator:
 
@@ -115,6 +128,19 @@ the password is there only if it was given to the service.
 
 ## Behaviour to know about
 
+- Every image reads all used space on the disk again, but uploads only 1 MiB
+  blocks that changed.
+- Images keep Outlook's `.ost` files, which backups of files leave out. The
+  contents of `pagefile.sys`, `swapfile.sys` and `hiberfil.sys` are not saved, nor
+  are remains of deleted files on drives with a letter.
+- While an image is made, hidden NTFS partitions such as the recovery one are
+  locked. The EFI partition is read when nothing is writing to it.
+- An image of a drive encrypted with BitLocker holds it decrypted, protected by
+  the repository's encryption. A drive restored from it is not encrypted.
+- Dynamic disks, Storage Spaces, drives spanning disks, and old-style (MBR) disks
+  with extended partitions are refused.
+- Images are all or nothing: if any part of the disk cannot be read, no snapshot
+  is made. Without a shadow copy no image is made either.
 - Restores bring back contents, names, times, owner, permissions, alternate data
   streams, the read-only, hidden and system attributes, junctions and symbolic
   links. Audit rules (SACLs), EFS encryption, NTFS compression and hard links
@@ -132,7 +158,7 @@ the password is there only if it was given to the service.
 - When a whole drive is backed up, `pagefile.sys`, `swapfile.sys`,
   `hiberfil.sys` and `System Volume Information` in its root are left out.
 - Files that OneDrive keeps only online are skipped and listed, not downloaded.
-- Windows itself leaves some files out of shadow copies, such as Outlook's `.ost`
+- Windows itself leaves some files out of normal shadow copies, such as Outlook's `.ost`
   caches. The registry key `FilesNotToSnapshot` lists them.
 - A file is read again only if its size, times or change journal entry differ
   from the previous backup. On drives without a change journal, files that a
@@ -148,7 +174,10 @@ the password is there only if it was given to the service.
 
 ## Repository format
 
-Each snapshot's root holds `data` (the files), `metadata.json` (one
+A system image's root holds `image.json` (`image.Layout`) and `disk`, with a folder
+per partition, counted from 0, and in it a file per 64 MiB segment that has data.
+
+The root of any other snapshot holds `data` (the files), `metadata.json` (one
 `ntfs.Record` per line) and `streams`. They must stay inside the snapshot: Kopia's
 garbage collection deletes whatever it cannot reach from one.
 

@@ -30,6 +30,7 @@ import (
 	"github.com/kopia/kopia/snapshot/upload"
 	"golang.org/x/sys/windows"
 
+	"shadowvault/internal/image"
 	"shadowvault/internal/ntfs"
 	"shadowvault/internal/vss"
 )
@@ -55,6 +56,7 @@ type Snapshot struct {
 	ID     string    `json:"id"`
 	Host   string    `json:"host"`
 	Source string    `json:"source"`
+	Image  bool      `json:"image"` // a whole disk; Files is 0
 	Start  time.Time `json:"start"`
 	End    time.Time `json:"end"`
 	Files  int64     `json:"files"`
@@ -79,6 +81,7 @@ type Problem struct {
 
 // details is saved as JSON in the snapshot's description.
 type details struct {
+	Image        bool      `json:"image,omitempty"`
 	Files        int64     `json:"files"`
 	Bytes        int64     `json:"bytes"`
 	ProblemCount int       `json:"problemCount,omitempty"`
@@ -106,8 +109,14 @@ type Progress struct {
 // supports that, so that open files are included. Items that cannot be read are skipped and
 // listed in the snapshot's Problems; Backup fails only if the source itself
 // cannot be read or the snapshot cannot be saved. onProgress may be nil.
+//
+// If path is image.System, Backup saves the whole disk that holds Windows.
 func (r *Repo) Backup(ctx context.Context, path string, onProgress func(Progress)) (Snapshot, error) {
 	ntfs.EnablePrivileges()
+
+	if path == image.System {
+		return r.backupSystem(ctx, onProgress)
+	}
 
 	path, err := filepath.Abs(path)
 	if err != nil {
@@ -581,6 +590,7 @@ func toSnapshot(m *snapshot.Manifest) Snapshot {
 		Source:       m.Source.Path,
 		Start:        m.StartTime.ToTime(),
 		End:          m.EndTime.ToTime(),
+		Image:        d.Image,
 		Files:        d.Files,
 		Bytes:        d.Bytes,
 		ProblemCount: d.ProblemCount,
