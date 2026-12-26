@@ -1,0 +1,214 @@
+package image
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"golang.org/x/sys/windows"
+)
+
+const (
+	ioctlQueryProperty  = 0x2D1400
+	ioctlDiskLayout     = 0x70050
+	ioctlDiskAttributes = 0x700F0
+
+	maxDisks = 64
+)
+
+// ErrNotBlank means that a disk holds something.
+var ErrNotBlank = errors.New("the disk is not blank")
+
+// Disk is a physical disk, or a virtual one that is attached.
+type Disk struct {
+	Number     int
+	Name       string // maker and model
+	Serial     string
+	Bus        string
+	Size       int64
+	SectorSize int
+	Style      string // of its partition table: "MBR", "GPT" or "none"
+	Partitions int
+	Offline    bool
+	ReadOnly   bool
+}
+
+// Disks lists the disks of this computer.
+func Disks() ([]Disk, error) {
+	var (
+		disks []Disk
+		errs  []error
+	)
+
+	for n := range maxDisks {
+		d, err := describeDisk(n)
+
+		switch {
+		case err == nil:
+			disks = append(disks, d)
+		case errors.Is(err, os.ErrNotExist):
+		default:
+			errs = append(errs, fmt.Errorf("disk %d: %w", n, err)) // such as an empty card reader
+		}
+	}
+
+	return disks, errors.Join(errs...)
+}
+
+func diskPath(n int) string { return fmt.Sprintf(`\\.\PhysicalDrive%d`, n) }
+
+func describeDisk(n int) (Disk, error) {
+	d := Disk{Number: n}
+
+	h, err := open(diskPath(n), 0)
+	if err != nil {
+		return d, err
+	}
+	defer windows.CloseHandle(h) //nolint:errcheck
+
+	if d.Size, d.SectorSize, err = geometry(h); err != nil {
+		return d, err
+	}
+
+	// STORAGE_DEVICE_DESCRIPTOR
+	out := make([]byte, 4096)
+	if k, err := control(h, ioctlQueryProperty, make([]byte, 12), out); err == nil && k >= 32 {
+		text := func(field int) string {
+			at := int(binary.LittleEndian.Uint32(out[field:]))
+			if at == 0 || at >= k {
+				return ""
+			}
+
+			s, _, _ := bytes.Cut(out[at:k], []byte{0})
+
+			return strings.TrimSpace(string(s))
+		}
+
+		d.Name = strings.TrimSpace(text(12) + " " + text(16))
+		d.Serial = text(24)
+		d.Bus = busName(binary.LittleEndian.Uint32(out[28:]))
+	}
+
+	// DRIVE_LAYOUT_INFORMATION_EX, with room for 256 partitions
+	out = make([]byte, 48+144*256)
+	if _, err := control(h, ioctlDiskLayout, nil, out); err != nil {
+		return d, fmt.Errorf("read partition table: %w", err)
+	}
+
+	d.Style = "none"
+	style, count := binary.LittleEndian.Uint32(out), int(binary.LittleEndian.Uint32(out[4:]))
+
+	switch style {
+	case 0:
+		// Windows also reports a disk without any table as MBR, with signature 0.
+		if binary.LittleEndian.Uint32(out[8:]) != 0 {
+			d.Style = "MBR"
+		}
+
+		// It always lists four, or more, of which some are unused.
+
+		for i := range min(count, 256) {
+			if out[48+144*i+32] != 0 {
+				d.Partitions++
+			}
+		}
+
+		if d.Partitions > 0 {
+			d.Style = "MBR"
+		}
+	case 1:
+		d.Style, d.Partitions = "GPT", count
+	}
+
+	out = make([]byte, 16)
+	if _, err := control(h, ioctlDiskAttributes, nil, out); err == nil {
+		d.Offline, d.ReadOnly = out[8]&1 != 0, out[8]&2 != 0
+	}
+
+	return d, nil
+}
+
+func busName(t uint32) string {
+	names := map[uint32]string{1: "SCSI", 3: "ATA", 7: "USB", 8: "RAID", 9: "iSCSI", 10: "SAS", 11: "SATA", 12: "SD", 13: "MMC", 14: "virtual", 15: "virtual disk file", 17: "NVMe"}
+	if s, ok := names[t]; ok {
+		return s
+	}
+
+	return fmt.Sprintf("bus type %d", t)
+}
+
+// Target is a disk opened for writing.
+type Target struct {
+	Disk
+
+	h windows.Handle
+}
+
+// OpenBlank opens a disk for writing, if it has no partitions and its first and
+// last megabyte, where partition tables are, read as zeros.
+func OpenBlank(n int) (_ *Target, err error) {
+	d, err := describeDisk(n)
+	if err != nil {
+		return nil, fmt.Errorf("disk %d: %w", n, err)
+	}
+
+	if d.Style != "none" || d.Partitions > 0 {
+		return nil, fmt.Errorf("disk %d: %w: it has a partition table (%s)", n, ErrNotBlank, d.Style)
+	}
+
+	if d.ReadOnly {
+		return nil, fmt.Errorf("disk %d is read-only", n)
+	}
+
+	h, err := open(diskPath(n), windows.GENERIC_READ|windows.GENERIC_WRITE)
+	if err != nil {
+		return nil, err
+	}
+
+	t := &Target{Disk: d, h: h}
+
+	defer func() {
+		if err != nil {
+			windows.CloseHandle(h) //nolint:errcheck
+		}
+	}()
+
+	if d.Size < 2*blockSize {
+		return nil, fmt.Errorf("disk %d is too small", n)
+	}
+
+	b := make([]byte, blockSize)
+
+	for _, at := range []int64{0, d.Size/int64(d.SectorSize)*int64(d.SectorSize) - blockSize} {
+		if _, err := t.ReadAt(b, at); err != nil {
+			return nil, fmt.Errorf("read disk %d: %w", n, err)
+		}
+
+		if !allZero(b) {
+			return nil, fmt.Errorf("disk %d: %w: it has data at %d", n, ErrNotBlank, at)
+		}
+	}
+
+	return t, nil
+}
+
+var (
+	_ io.ReaderAt = (*Target)(nil)
+	_ io.WriterAt = (*Target)(nil)
+)
+
+// ReadAt reads whole sectors.
+func (t *Target) ReadAt(b []byte, at int64) (int, error) { return handleIO(t.h).ReadAt(b, at) }
+
+// WriteAt writes whole sectors.
+func (t *Target) WriteAt(b []byte, at int64) (int, error) { return handleIO(t.h).WriteAt(b, at) }
+
+// Flush makes sure that what was written is on the disk.
+func (t *Target) Flush() error { return windows.FlushFileBuffers(t.h) }
+
+// Close closes the disk.
+func (t *Target) Close() error { return windows.CloseHandle(t.h) }

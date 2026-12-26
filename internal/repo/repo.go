@@ -46,7 +46,7 @@ const (
 // connection file holds the destination but never the repository password.
 type Local struct {
 	ConfigFile string
-	CacheDir   string
+	CacheDir   string // empty for no cache
 }
 
 // Repo is an open repository.
@@ -119,12 +119,17 @@ func connect(ctx context.Context, dst SFTP, local Local, password string, create
 		return err
 	}
 
+	cache := int64(contentCacheBytes)
+	if local.CacheDir == "" {
+		cache = 0
+	}
+
 	err = kopia.Connect(ctx, local.ConfigFile, st, password, &kopia.ConnectOptions{
 		ClientOptions: kopia.ClientOptions{Hostname: strings.ToLower(host), Username: userName},
 		CachingOptions: content.CachingOptions{
 			CacheDirectory:         local.CacheDir,
-			ContentCacheSizeBytes:  contentCacheBytes,
-			MetadataCacheSizeBytes: contentCacheBytes,
+			ContentCacheSizeBytes:  cache,
+			MetadataCacheSizeBytes: cache,
 		},
 	})
 	if err != nil {

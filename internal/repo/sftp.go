@@ -31,6 +31,9 @@ type SFTP struct {
 	User    string `json:"user"`
 	KeyFile string `json:"keyFile"` // absolute path to a private key
 	Path    string `json:"path"`    // absolute path on the server
+	// Password logs in without a key file. It is meant for recovery: Connect
+	// writes it into the connection file, which must then not outlive the program.
+	Password string `json:"-"`
 	// HostKeys pins the server, each in authorized_keys form: "ssh-ed25519 AAAA...".
 	// List every key the server has: Kopia lets the server and client negotiate
 	// the key type, so pinning just one type can reject the genuine server.
@@ -57,6 +60,7 @@ func (s SFTP) options() *sftp.Options {
 		Port:           s.Port,
 		Username:       s.User,
 		Keyfile:        s.KeyFile,
+		Password:       s.Password,
 		Path:           s.Path,
 		KnownHostsData: known.String(),
 	}
@@ -80,19 +84,25 @@ func (s SFTP) clientConfig() (*ssh.ClientConfig, error) {
 		pinned = append(pinned, key.Marshal())
 	}
 
-	pem, err := os.ReadFile(s.KeyFile)
-	if err != nil {
-		return nil, fmt.Errorf("SSH key: %w", err)
-	}
+	auth := ssh.Password(s.Password)
 
-	signer, err := ssh.ParsePrivateKey(pem)
-	if err != nil {
-		return nil, fmt.Errorf("SSH key: %w", err)
+	if s.Password == "" {
+		pem, err := os.ReadFile(s.KeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("SSH key: %w", err)
+		}
+
+		signer, err := ssh.ParsePrivateKey(pem)
+		if err != nil {
+			return nil, fmt.Errorf("SSH key: %w", err)
+		}
+
+		auth = ssh.PublicKeys(signer)
 	}
 
 	return &ssh.ClientConfig{
 		User: s.User,
-		Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		Auth: []ssh.AuthMethod{auth},
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			for _, p := range pinned {
 				if bytes.Equal(p, key.Marshal()) {

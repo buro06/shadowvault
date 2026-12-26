@@ -171,8 +171,17 @@ func testOpenFiles(t *testing.T, base string) {
 			t.Fatalf("read from %q, want a shadow copy", device)
 		}
 
-		if _, err := os.Lstat(device); err == nil {
-			t.Errorf("%s still exists after the backup", device)
+		// Windows can take a moment to finish deleting it when it is busy.
+		for start := time.Now(); ; time.Sleep(100 * time.Millisecond) {
+			if _, err := os.Lstat(device); err != nil {
+				t.Logf("shadow copy gone %v after the backup", time.Since(start).Round(time.Millisecond))
+				break
+			}
+
+			if time.Since(start) > 30*time.Second {
+				t.Errorf("%s still exists after the backup", device)
+				break
+			}
 		}
 	}
 }

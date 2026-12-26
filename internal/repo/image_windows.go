@@ -17,6 +17,7 @@ import (
 	"github.com/kopia/kopia/fs"
 	"github.com/kopia/kopia/fs/virtualfs"
 	kopia "github.com/kopia/kopia/repo"
+	"github.com/kopia/kopia/repo/manifest"
 	"github.com/kopia/kopia/snapshot"
 	"github.com/kopia/kopia/snapshot/policy"
 	"github.com/kopia/kopia/snapshot/snapshotfs"
@@ -272,6 +273,20 @@ func (r *Repo) restoreImage(ctx context.Context, man *snapshot.Manifest, target 
 	}
 
 	return disk.Close()
+}
+
+// OpenImage returns the layout of a system image, and access to its contents.
+func (r *Repo) OpenImage(ctx context.Context, id string) (*image.Layout, image.Opener, error) {
+	man, err := snapshot.LoadSnapshot(ctx, r.rep, manifest.ID(id))
+	if err != nil {
+		return nil, nil, fmt.Errorf("load snapshot %s: %w", id, err)
+	}
+
+	if !toSnapshot(man).Image {
+		return nil, nil, fmt.Errorf("snapshot %s is not a system image", id)
+	}
+
+	return r.openImage(ctx, man)
 }
 
 // openImage reads what a system image consists of.
