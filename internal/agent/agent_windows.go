@@ -77,6 +77,9 @@ type JobState struct {
 	Skipped  int       `json:"skipped,omitempty"`
 	Failures int       `json:"failures,omitempty"` // in a row
 	RetryAt  time.Time `json:"retryAt"`
+	// Interrupted means that the service stopped during the last run, which is
+	// repeated even if it was not a scheduled one.
+	Interrupted bool `json:"interrupted,omitempty"`
 }
 
 type state struct {
@@ -222,12 +225,12 @@ func (a *Agent) tick(ctx context.Context, now time.Time) {
 		st := a.jobState(j.ID, now)
 
 		next := j.Schedule.Next(st.Covered)
-		if next.IsZero() || next.After(now) {
+		if st.Interrupted {
+			next = st.LastStart
+		} else if next.IsZero() || next.After(now) {
 			continue
-		}
-
-		// Between retries, but a scheduled time is always worth a try.
-		if st.RetryAt.After(now) && j.Schedule.Next(st.LastStart).After(now) {
+		} else if st.RetryAt.After(now) && j.Schedule.Next(st.LastStart).After(now) {
+			// Between retries, but a scheduled time is always worth a try.
 			continue
 		}
 
@@ -445,10 +448,11 @@ func (a *Agent) finish(j config.Job, started time.Time, res result) {
 	}
 
 	st.LastEnd, st.Done, st.Skipped = now, res.done, res.skipped
+	st.Interrupted = errors.Is(res.err, errStopping)
 
 	switch {
 	case errors.Is(res.err, errStopping):
-		// Still due, so it runs again after the next start.
+		// It runs again after the next start.
 		st.Error = "interrupted because the service stopped"
 		a.log.Info("backup interrupted", "job", j.Name)
 	case errors.Is(res.err, errCancelled):
@@ -505,6 +509,10 @@ func (a *Agent) Status() Status {
 			next = st.RetryAt
 		}
 
+		if st.Interrupted {
+			next = st.LastStart
+		}
+
 		out.Jobs = append(out.Jobs, JobStatus{Job: j, State: st, Next: next})
 	}
 
@@ -546,7 +554,7 @@ func (a *Agent) SaveJob(j config.Job) (config.Job, error) {
 
 	// A new schedule counts from now: times that already passed were not missed.
 	st := a.jobState(j.ID, time.Now().Round(0))
-	st.Covered, st.Done, st.Failures, st.RetryAt = time.Now().Round(0), nil, 0, time.Time{}
+	st.Covered, st.Done, st.Failures, st.RetryAt, st.Interrupted = time.Now().Round(0), nil, 0, time.Time{}, false
 	a.saveState()
 
 	return j, nil

@@ -31,6 +31,7 @@ const usage = `Usage: shadowvaultd <command>
   uninstall  stop and remove the service; settings and backups are kept
   start      start the service
   stop       stop the service, interrupting a running backup
+  busy       tell whether a backup or restore is running: exit code 4 if so
   run        run in this window instead, for troubleshooting
 `
 
@@ -49,6 +50,7 @@ func main() {
 		"uninstall": func([]string) error { return uninstall() },
 		"start":     func([]string) error { return withService(start) },
 		"stop":      func([]string) error { return withService(stop) },
+		"busy":      func([]string) error { return busy() },
 		"run":       run,
 	}
 
@@ -58,7 +60,10 @@ func main() {
 		os.Exit(2)
 	}
 
-	if err := cmd(os.Args[2:]); err != nil {
+	if err := cmd(os.Args[2:]); errors.Is(err, errBusy) {
+		fmt.Println(err)
+		os.Exit(4)
+	} else if err != nil {
 		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 			err = fmt.Errorf("%w; run as administrator", err)
 		}
@@ -151,6 +156,34 @@ func uninstall() error {
 	}
 
 	fmt.Println("Removed. Settings are still in", home)
+
+	return nil
+}
+
+var errBusy = errors.New("a backup or restore is running")
+
+// busy is for the installer, which asks before interrupting anything.
+func busy() error {
+	state, err := ipc.ServiceState()
+	if err != nil {
+		return err
+	}
+
+	if state == ipc.Running {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		var st control.Status
+		if err := ipc.Call(ctx, ipc.Status, nil, &st); err != nil {
+			return err
+		}
+
+		if st.Running != nil || st.Restore != nil && st.Restore.Running {
+			return errBusy
+		}
+	}
+
+	fmt.Println("Nothing is running.")
 
 	return nil
 }

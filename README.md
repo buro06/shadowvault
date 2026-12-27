@@ -1,56 +1,57 @@
-# shadowvault
+# ShadowVault
 
-A Windows backup tool: incremental, deduplicated and encrypted backups to an
-SFTP server. Early development; do not rely on it for real backups yet.
+Backs up Windows PCs to your own server over SFTP (SSH). There is no cloud
+account: the backups are encrypted on the PC, and only you have the password.
 
-Storage is handled by [Kopia](https://github.com/kopia/kopia), pinned at
-v0.23.1 and used only through `internal/repo`.
+- **Files and folders:** on a schedule, including files that are open, and with
+  their permissions.
+- **Whole system (experimental):** an image of the Windows disk, which can be
+  restored to an empty disk when the PC no longer starts.
+- **Small backups:** only what changed is uploaded, and the same data is stored
+  once.
+- **Many versions:** each backup is a snapshot, and you choose how many are kept.
 
-## Development
+> **This is an early version. Do not make it your only backup.** Restoring a
+> system image has worked in virtual machines, but has not been tried on a
+> physical computer yet.
 
-Source is edited on a Mac; everything is built and tested on a Windows VM.
+## What you need
 
-    export SHADOWVAULT_VM=user@host
-    scripts/vm.sh sync
-    scripts/vm.sh run 'go vet ./...; go test ./...'
+- 64-bit Windows 10 (1809 or later) or Windows 11, and administrator rights. It
+  has been tested on Windows 11 Pro only.
+- A server that you can reach by SFTP with an SSH key, such as a NAS or a Linux
+  computer, with room for the backups.
+- **A safe place for the repository password.** Without it nobody can restore the
+  backups, and it cannot be reset.
 
-Login uses `~/.ssh/shadowvault_ed25519` (override with `SHADOWVAULT_VM_KEY`).
+## Getting started
 
-Integration tests are skipped unless these are set on the VM:
+1. Install ShadowVault, as described below, and open it.
+2. Enter your server's details. The app can make an SSH key for you, which you
+   then add to the server.
+3. Compare the server's fingerprints, and choose a repository password.
+4. Add a backup, and try restoring something from it.
+5. Under Settings, save a recovery file, and keep it away from the PC.
 
-| Variable | Value |
-|---|---|
-| `SHADOWVAULT_TEST_HOST` | SFTP server name (port 22) |
-| `SHADOWVAULT_TEST_USER` | SFTP user |
-| `SHADOWVAULT_TEST_KEY` | Absolute path to the private key |
-| `SHADOWVAULT_TEST_HOSTKEYS` | All of the server's host keys, `;`-separated |
-| `SHADOWVAULT_TEST_DIR` | Absolute, existing folder on the server for test repositories |
+## Installing
 
-They also install services named ShadowVaultTest and ShadowVaultControlTest, and attach small virtual
-disks as drives Q, R and S for a while. One test
-takes six minutes, waiting for Windows to clean up after a killed program; add
-`-short` to skip it.
+Run `ShadowVault-Setup-<version>-amd64.exe`. It installs to
+`C:\Program Files\ShadowVault`, starts the service and adds ShadowVault to the
+Start menu. Run a newer one to update; settings and backup jobs are kept.
 
-Each test uses its own `run-*` folder there and deletes it afterwards.
-
-To build the programs into `dist\amd64` (or `-Arch arm64`), on Windows:
-
-    powershell -ExecutionPolicy Bypass -File scripts\build.ps1
-
-`gui\rsrc_windows_*.syso` hold the app's icon and manifest, which asks for
-administrator rights. After changing `gui\icons\app.ico` or `gui\app.manifest`,
-run this for `amd64` and `arm64`:
-
-    wails3 generate syso -arch amd64 -icon gui\icons\app.ico -manifest gui\app.manifest -out gui\rsrc_windows_amd64.syso
-
-The app has no JavaScript build step: `gui\assets` is embedded as it is.
+- It is not signed, so Windows warns about it: choose "More info" and "Run
+  anyway". Computers with Smart App Control turned on may refuse it altogether.
+- It downloads Microsoft Edge WebView2 if that is missing, which the app needs.
+- Uninstall it from the Windows settings. Settings are deleted only if you say so,
+  and backups on the server never are.
+- Without questions: `/VERYSILENT /SUPPRESSMSGBOXES`, also for `unins000.exe`,
+  which takes `/DELETESETTINGS` as well. A running backup is then interrupted.
 
 ## The app
 
-Put the three programs in one folder under `Program Files` and start
-`ShadowVault-GUI.exe`. It installs the service, connects to a server, and then
-sets up backups, restores files, and changes retention. It holds no secrets and
-does no work itself; the service does, whether or not the app is open.
+It connects to a server, sets up backups, restores files, and changes retention.
+It holds no secrets and does no work itself; the service does, whether or not the
+app is open.
 
 - Closing the window leaves the tray icon; its menu has Quit. Windows 11 puts new
   tray icons behind the `^` arrow until they are dragged out.
@@ -90,9 +91,9 @@ offline, because two disks then have the same identity.
 
 ### Scheduled backups
 
-These are run by a Windows service, installed and controlled as administrator:
+These are run by a Windows service. The installer sets it up; without it, use
+`shadowvaultd install`. Controlling it needs administrator rights:
 
-    shadowvaultd install
     shadowvault password
     shadowvault job documents -path C:\Users\me\Documents -path D:\Photos -at 02:30
     shadowvault job work -path D:\Work -every 4
@@ -143,7 +144,8 @@ remember the password: a recovery always needs it.
 
 - **Everything on the chosen disk is lost.** Only blank disks are accepted, unless
   you answer `FORCE 1`, for example, for disk 1, or start the program with
-  `-disk 1 -force`. It still shows what is on it and asks once. Numbers can differ from those in Windows.
+  `-disk 1 -force`. It still shows what is on it and asks once. Numbers can
+  differ from those in Windows.
 - The disk must have room for the original's partitions, and the same sector size.
 - All that was written is read back and compared. If anything goes wrong, or the
   power goes, the disk has no partition table rather than an incomplete Windows.
@@ -217,3 +219,58 @@ garbage collection deletes whatever it cannot reach from one.
 
 Modification times stored by Kopia are only right to the second: the fraction is
 a hash used to detect changes. The exact times are in `metadata.json`.
+
+## Development
+
+Storage is handled by [Kopia](https://github.com/kopia/kopia), pinned at
+v0.23.1 and used only through `internal/repo`. The app's window uses
+[Wails](https://wails.io).
+
+Source is edited on a Mac; everything is built and tested on a Windows VM.
+
+    export SHADOWVAULT_VM=user@host
+    scripts/vm.sh sync
+    scripts/vm.sh run 'go vet ./...; go test ./...'
+
+Login uses `~/.ssh/shadowvault_ed25519` (override with `SHADOWVAULT_VM_KEY`).
+
+Integration tests are skipped unless these are set on the VM:
+
+| Variable | Value |
+|---|---|
+| `SHADOWVAULT_TEST_HOST` | SFTP server name (port 22) |
+| `SHADOWVAULT_TEST_USER` | SFTP user |
+| `SHADOWVAULT_TEST_KEY` | Absolute path to the private key |
+| `SHADOWVAULT_TEST_HOSTKEYS` | All of the server's host keys, `;`-separated |
+| `SHADOWVAULT_TEST_DIR` | Absolute, existing folder on the server for test repositories |
+
+They also install services named ShadowVaultTest and ShadowVaultControlTest, and attach small virtual
+disks as drives Q, R and S for a while. One test
+takes six minutes, waiting for Windows to clean up after a killed program; add
+`-short` to skip it.
+
+Each test uses its own `run-*` folder there and deletes it afterwards.
+
+To build the programs into `dist\amd64` (or `-Arch arm64`), on Windows:
+
+    powershell -ExecutionPolicy Bypass -File scripts\build.ps1
+
+To make the two downloads, each with a `.sha256` checksum, in `dist`:
+
+    powershell -ExecutionPolicy Bypass -File scripts\release-installer.ps1 -Version 0.9.0
+    powershell -ExecutionPolicy Bypass -File scripts\release-recovery.ps1
+
+The first needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`).
+
+`gui\rsrc_windows_*.syso` hold the app's icon and manifest, which asks for
+administrator rights. After changing `gui\icons\app.ico` or `gui\app.manifest`,
+run this for `amd64` and `arm64`:
+
+    wails3 generate syso -arch amd64 -icon gui\icons\app.ico -manifest gui\app.manifest -out gui\rsrc_windows_amd64.syso
+
+The app has no JavaScript build step: `gui\assets` is embedded as it is.
+
+## License
+
+[MIT](LICENSE). The downloads also contain other open-source software, whose
+licenses are in `THIRD-PARTY-LICENSES.txt`.

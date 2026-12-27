@@ -320,6 +320,10 @@ func TestService(t *testing.T) {
 		t.Errorf("error after the interruption = %q", e)
 	}
 
+	if !job().State.Interrupted {
+		t.Error("the interrupted backup is not going to be repeated")
+	}
+
 	// Crash in the middle of a backup: Windows must start the service again.
 	before = link.uploaded()
 	command(t, cli, "run", "both")

@@ -371,6 +371,47 @@ func TestStopAndCancel(t *testing.T) {
 	}
 }
 
+func TestInterruptedRunIsRepeated(t *testing.T) {
+	for name, s := range map[string]schedule.Schedule{"by hand": {}, "daily": {At: "03:00"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("SHADOWVAULT_HOME", t.TempDir())
+
+			f := &fakeRepo{block: true}
+			a := newAgent(t, f)
+			j := save(t, a, "job", s, pathA)
+
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+
+			// Not at a scheduled time.
+			if err := a.RunNow(ctx, j.ID); err != nil {
+				t.Fatal(err)
+			}
+
+			stop()
+			a.wg.Wait()
+			f.set(func() { f.block = false })
+
+			a = newAgent(t, f)
+			if next := a.Status().Jobs[0].Next; next.IsZero() || next.After(time.Now()) {
+				t.Errorf("next = %s, want it to be due", next)
+			}
+
+			boot := time.Now()
+			at(t, a, boot)
+			at(t, a, boot.Add(50*time.Second))
+			at(t, a, boot.Add(100*time.Second))
+			f.want(t, "within two minutes of the start")
+
+			at(t, a, boot.Add(2*time.Minute))
+			f.want(t, "after two minutes", pathA)
+
+			at(t, a, boot.Add(2*time.Minute+50*time.Second))
+			f.want(t, "after it was repeated")
+		})
+	}
+}
+
 func TestSettingsFiles(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("SHADOWVAULT_HOME", home)
