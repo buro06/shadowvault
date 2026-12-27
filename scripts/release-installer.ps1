@@ -1,6 +1,6 @@
 # Makes dist\ShadowVault-Setup-<version>-<architecture>.exe and its SHA-256
 # checksum. Run on Windows, from the top folder. Needs Inno Setup 6.
-param([ValidateSet('amd64', 'arm64')][string]$Arch = 'amd64', [string]$Version = '0.9.1')
+param([ValidateSet('amd64', 'arm64')][string]$Arch = 'amd64', [string]$Version = '0.9.2')
 $ErrorActionPreference = 'Stop'
 $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 if (-not (Test-Path $iscc)) { throw 'Install Inno Setup 6 first: winget install JRSoftware.InnoSetup' }

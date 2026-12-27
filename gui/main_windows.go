@@ -38,7 +38,16 @@ var (
 
 func main() {
 	hidden := flag.Bool("tray", false, "start with only the tray icon")
+	autostart := flag.Bool("autostart", false, "show the tray icon at sign-in from now on, and exit; used by the installer")
 	flag.Parse()
+
+	if *autostart {
+		if err := (&Backend{}).SetAutostart(true); err != nil {
+			log.Fatal(err)
+		}
+
+		return
+	}
 
 	if err := run(*hidden); err != nil {
 		log.Fatal(err)

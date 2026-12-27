@@ -56,7 +56,9 @@ app is open.
 - Closing the window leaves the tray icon; its menu has Quit. Windows 11 puts new
   tray icons behind the `^` arrow until they are dragged out.
 - It shows a notification when a backup starts to fail, not at every retry.
-- "Show it when I sign in" makes a scheduled task, because Windows does not start
+- The tray icon appears when you sign in. A new installation turns this on for the
+  user who installs; "Show it when I sign in" under Settings turns it off, and
+  updates leave it as it is. It is a scheduled task, because Windows does not start
   programs that need administrator rights in the usual way.
 - WebView2 shows the window with a browser process that has no administrator
   rights, and the app obeys that process. Malware running as the same user could
@@ -257,7 +259,7 @@ To build the programs into `dist\amd64` (or `-Arch arm64`), on Windows:
 
 To make the two downloads, each with a `.sha256` checksum, in `dist`:
 
-    powershell -ExecutionPolicy Bypass -File scripts\release-installer.ps1 -Version 0.9.1
+    powershell -ExecutionPolicy Bypass -File scripts\release-installer.ps1 -Version 0.9.2
     powershell -ExecutionPolicy Bypass -File scripts\release-recovery.ps1
 
 The first needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`).

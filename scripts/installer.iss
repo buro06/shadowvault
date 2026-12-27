@@ -4,7 +4,7 @@
   #define Arch "amd64"
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.9.1"
+  #define AppVersion "0.9.2"
 #endif
 
 [Setup]
@@ -68,6 +68,7 @@ const
 
 var
   DeleteSettings: Boolean;
+  NewInstall: Boolean;
 
 function Run(const Exe, Params: String; var Code: Integer): Boolean;
 begin
@@ -108,6 +109,7 @@ var
   Code: Integer;
 begin
   Result := '';
+  NewInstall := not FileExists(ExpandConstant('{app}\ShadowVault-GUI.exe'));
   ExtractTemporaryFile('shadowvaultd.exe');
   Service := ExpandConstant('{tmp}\shadowvaultd.exe');
 
@@ -179,12 +181,23 @@ begin
       'Restart the computer, then open ShadowVault, which offers to start it.', mbError, MB_OK, IDOK);
 end;
 
+// Shows the tray icon at sign-in, for the user who installs. An update leaves this
+// alone, because the user may have turned it off in the app.
+procedure ShowTrayAtSignIn;
+var
+  Code: Integer;
+begin
+  if NewInstall and (not Run(ExpandConstant('{app}\ShadowVault-GUI.exe'), '-autostart', Code) or (Code <> 0)) then
+    Log('The tray icon will not be shown at sign-in. It can be turned on in the app.');
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
     WizardForm.StatusLabel.Caption := 'Starting the service...';
     StartService;
+    ShowTrayAtSignIn;
     InstallWebView;
   end;
 end;
