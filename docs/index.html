@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ShadowVault: Windows backups to your own server</title>
+<meta name="description" content="Encrypted Windows backups to your own server over SFTP. Scheduled, versioned and open source.">
+<link rel="canonical" href="https://buro06.github.io/shadowvault/">
+
+<!-- Link previews. These addresses must be complete; change them with the domain. -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="ShadowVault">
+<meta property="og:locale" content="en_US">
+<meta property="og:url" content="https://buro06.github.io/shadowvault/">
+<meta property="og:title" content="ShadowVault: Windows backups to your own server">
+<meta property="og:description" content="Encrypted Windows backups to your own server over SFTP. Scheduled, versioned and open source.">
+<meta property="og:image" content="https://buro06.github.io/shadowvault/img/social.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="ShadowVault: back up Windows to your own server">
+<meta name="twitter:card" content="summary_large_image">
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "ShadowVault",
+  "description": "Encrypted Windows backups to your own server over SFTP.",
+  "url": "https://buro06.github.io/shadowvault/",
+  "image": "https://buro06.github.io/shadowvault/img/icon.png",
+  "applicationCategory": "UtilitiesApplication",
+  "operatingSystem": "Windows 10, Windows 11",
+  "downloadUrl": "https://github.com/buro06/shadowvault/releases",
+  "license": "https://github.com/buro06/shadowvault/blob/main/LICENSE",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+}
+</script>
+<link rel="icon" type="image/png" href="img/icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="wrap">
+  <a class="brand" href="./"><img src="img/icon.png" alt="" width="28" height="28">ShadowVault</a>
+  <nav aria-label="Main">
+    <a href="#start">Getting started</a>
+    <a href="#recovery">Recovery</a>
+    <a href="https://github.com/buro06/shadowvault">GitHub</a>
+  </nav>
+</header>
+
+<main class="wrap">
+  <section class="intro">
+    <h1>Back up Windows to your own server</h1>
+    <p class="lead">ShadowVault saves your files to a NAS or Linux computer over SFTP. Backups are
+      encrypted on the PC, and only you have the password.</p>
+    <p class="actions">
+      <a class="button" href="https://github.com/buro06/shadowvault/releases">Download for Windows</a>
+      <a href="https://github.com/buro06/shadowvault">View the source</a>
+    </p>
+    <p class="small">Free and open source. For 64-bit Windows 10 (1809 or later) and Windows 11.</p>
+  </section>
+
+  <!-- Screenshot: save it as img/app.png, then remove these comment marks.
+  <figure><img src="img/app.png" alt="The ShadowVault window, showing a list of backups"></figure>
+  -->
+
+  <p class="notice"><strong>This is an early version. Do not make it your only backup.</strong>
+    It has been tested on Windows 11 Pro only, and system images have only been restored in
+    virtual machines so far.</p>
+
+  <section>
+    <h2>What it does</h2>
+    <dl>
+      <div>
+        <dt>Files and folders</dt>
+        <dd>Backed up on a schedule, with their permissions. Files that are open are included. A
+          backup missed while the PC was off runs once it is back on.</dd>
+      </div>
+      <div>
+        <dt>Small backups</dt>
+        <dd>Only what changed is uploaded, and the same data is stored once.</dd>
+      </div>
+      <div>
+        <dt>Many versions</dt>
+        <dd>Each backup is a snapshot you can restore from. You choose how many are kept.</dd>
+      </div>
+      <div>
+        <dt>Whole system <span class="tag">experimental</span></dt>
+        <dd>An image of the Windows disk, which can be restored to an empty disk when the PC no
+          longer starts.</dd>
+      </div>
+      <div>
+        <dt>App and command line</dt>
+        <dd>Set up backups and restore files in the app, or use the <code>shadowvault</code>
+          command. A Windows service runs the backups, whether or not the app is open.</dd>
+      </div>
+    </dl>
+  </section>
+
+  <section id="start">
+    <h2>Getting started</h2>
+    <p>You need administrator rights on the PC, and a server you can reach by SFTP with an SSH key,
+      with room for the backups.</p>
+    <ol>
+      <li>Download <code>ShadowVault-Setup</code> from the
+        <a href="https://github.com/buro06/shadowvault/releases">releases page</a> and run it.</li>
+      <li>Enter your server's details. The app can make an SSH key for you, which you then add to
+        the server.</li>
+      <li>Compare the server's fingerprints, and choose a repository password.</li>
+      <li>Add a backup, and try restoring something from it.</li>
+      <li>Under Settings, save a recovery file, and keep it away from the PC.</li>
+    </ol>
+    <p><strong>Keep the repository password somewhere safe.</strong> Without it nobody can restore
+      the backups, and it cannot be reset.</p>
+    <h3>Windows will show a warning</h3>
+    <p>The installer is not signed, so Windows warns about it. Choose “More info”, then “Run
+      anyway”. PCs with Smart App Control turned on may refuse it altogether. Each release
+      includes a SHA-256 checksum, which you can compare in PowerShell:</p>
+    <pre tabindex="0"><code>Get-FileHash .\ShadowVault-Setup-*.exe</code></pre>
+  </section>
+
+  <section id="recovery">
+    <h2>When the PC no longer starts <span class="tag">experimental</span></h2>
+    <p>The recovery tool restores a system image straight to a disk, from a Windows 11 installation
+      USB stick. You need an existing system image, the recovery file, the repository password and
+      a wired network.</p>
+    <p>Everything on the chosen disk is lost, so read the
+      <a href="https://github.com/buro06/shadowvault#recovery-experimental">recovery instructions</a>
+      first.</p>
+  </section>
+</main>
+
+<footer class="wrap">
+  <p>MIT licensed. Storage is handled by <a href="https://github.com/kopia/kopia">Kopia</a>.</p>
+  <p><a href="https://github.com/buro06/shadowvault#readme">Documentation</a>
+    <a href="https://github.com/buro06/shadowvault/issues">Report a problem</a></p>
+</footer>
+
+</body>
+</html>
