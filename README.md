@@ -84,12 +84,23 @@ yet, so do not rely on images alone. See "Recovery" for restoring one to a disk.
 
     shadowvault backup -system-image
     shadowvault restore <snapshot> D:\restored\pc.vhdx
+    shadowvault restore -path C:\Users\me\Documents <snapshot> D:\restored
     shadowvault job system -system-image -at 03:00
 
 An image holds the whole disk that Windows starts from: its partition table and
 the EFI, Windows and recovery partitions. Double-clicking the restored `.vhdx`
 in Windows opens it as a drive. On the computer it came from, Windows may keep it
 offline, because two disks then have the same identity.
+
+Single files and folders can be restored without the rest. In the app, open the
+image under Restore and then a drive; on the command line, use `-path`. Only the
+parts of the image that this takes are downloaded.
+
+- This works for NTFS drives, so not for the EFI partition.
+- Permissions, streams and links are restored as from other backups. Files that
+  Windows had compressed are restored uncompressed.
+- Files encrypted with EFS, and those that OneDrive kept only online, are listed
+  as not restored. So are `pagefile.sys`, `swapfile.sys` and `hiberfil.sys`.
 
 ### Scheduled backups
 
@@ -247,7 +258,7 @@ Integration tests are skipped unless these are set on the VM:
 | `SHADOWVAULT_TEST_DIR` | Absolute, existing folder on the server for test repositories |
 
 They also install services named ShadowVaultTest and ShadowVaultControlTest, and attach small virtual
-disks as drives Q, R and S for a while. One test
+disks as drives Q, R, S and V for a while. One test
 takes six minutes, waiting for Windows to clean up after a killed program; add
 `-short` to skip it.
 

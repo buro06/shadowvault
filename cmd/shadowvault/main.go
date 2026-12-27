@@ -36,7 +36,8 @@ const usage = `Usage: shadowvault <command> [options]
   backup     back up a file or folder, or the whole system
   snapshots  list snapshots
   restore    restore a snapshot, or part of one, into an empty folder;
-             a system image, into a new .vhdx file
+             a system image, into a new .vhdx file, or with -path only
+             some of its files
   retention  show or change how many snapshots are kept
   prune      delete snapshots that retention does not keep, and free space
   verify     check the repository
@@ -460,7 +461,7 @@ func printSnapshot(s repo.Snapshot) {
 
 func restore(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
-	sub := fs.String("path", "", "restore only this file or folder within the snapshot")
+	sub := fs.String("path", "", "restore only this file or folder within the snapshot; for a system image, such as C:\\Users\\me\\Documents")
 
 	pos, err := parse(fs, args, "snapshot", "target")
 	if err != nil {
@@ -475,7 +476,7 @@ func restore(ctx context.Context, args []string) error {
 
 		fmt.Println("Restored to", pos[1])
 
-		return printProblems("were restored without all of their permissions, attributes or streams", problems)
+		return printProblems("were not restored, or without all of their permissions, attributes or streams", problems)
 	})
 }
 

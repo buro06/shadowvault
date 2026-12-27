@@ -339,6 +339,31 @@ func TestCloudFiles(t *testing.T) {
 	write(t, full, []byte("on this computer"))
 	write(t, online, make([]byte, 100_000))
 
+	makeCloudFolder(t, src, full, online)
+
+	snap, err := r.Backup(t.Context(), src, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(snap.Problems) != 1 || snap.Problems[0].Path != `sub\online.txt` {
+		t.Errorf("problems = %+v, want only the online file", snap.Problems)
+	}
+
+	target := filepath.Join(t.TempDir(), "restored")
+	restoreTo(t, r, snap.ID, "", target)
+	requireContents(t, filepath.Join(target, "sub", "full.txt"), "on this computer")
+
+	if _, err := os.Lstat(filepath.Join(target, "sub", "online.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the online file was restored (%v)", err)
+	}
+}
+
+// makeCloudFolder makes a folder look like OneDrive's. The files are in the same
+// folder below it; the contents of the second are removed.
+func makeCloudFolder(t *testing.T, src, full, online string) {
+	t.Helper()
+
 	ptr := func(s string) *uint16 {
 		p, err := windows.UTF16PtrFromString(s)
 		if err != nil {
@@ -392,22 +417,5 @@ func TestCloudFiles(t *testing.T) {
 		if res != 0 {
 			t.Fatalf("CfConvertToPlaceholder %s: %#x", name, res)
 		}
-	}
-
-	snap, err := r.Backup(t.Context(), src, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if len(snap.Problems) != 1 || snap.Problems[0].Path != `sub\online.txt` {
-		t.Errorf("problems = %+v, want only the online file", snap.Problems)
-	}
-
-	target := filepath.Join(t.TempDir(), "restored")
-	restoreTo(t, r, snap.ID, "", target)
-	requireContents(t, filepath.Join(target, "sub", "full.txt"), "on this computer")
-
-	if _, err := os.Lstat(filepath.Join(target, "sub", "online.txt")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the online file was restored (%v)", err)
 	}
 }

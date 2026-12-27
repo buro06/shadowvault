@@ -195,8 +195,9 @@ func (s *Source) openShadows(ctx context.Context, partitions []int, volumes map[
 	return nil
 }
 
-// Contents of memory, which Windows recreates.
-var memoryFiles = []string{"pagefile.sys", "swapfile.sys", "hiberfil.sys"}
+// MemoryFiles hold contents of memory, which Windows recreates. Images include
+// these files, but not what is in them.
+var MemoryFiles = []string{"pagefile.sys", "swapfile.sys", "hiberfil.sys"}
 
 // findUsed fills in p.Used and p.Segments, and what r needs to know free space.
 func (s *Source) findUsed(ctx context.Context, p *Partition, r *volumeReader) error {
@@ -214,7 +215,7 @@ func (s *Source) findUsed(ctx context.Context, p *Partition, r *volumeReader) er
 		}
 
 		if r.shadow != "" {
-			for _, f := range memoryFiles {
+			for _, f := range MemoryFiles {
 				r.exclude(r.shadow + `\` + f)
 			}
 		}

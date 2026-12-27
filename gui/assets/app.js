@@ -444,7 +444,7 @@ async function listSnapshots(box) {
   const show = () => table.replaceChildren(h("table", {},
     h("thead", {}, h("tr", {}, h("th", {}, "Saved"), h("th", { class: "num" }, "Files"), h("th", { class: "num" }, "Size"))),
     h("tbody", {}, all.filter((s) => sourceKey(s) === chosen).map((s) => h("tr", {},
-      h("td", { class: "name" }, h("button", { class: "link snapshot", onclick: () => { if (s.image) { imageDialog(s); return; } place = { snap: s, path: [] }; draw(true); } }, when(time(s.start))),
+      h("td", { class: "name" }, h("button", { class: "link snapshot", onclick: () => { place = { snap: s, path: [] }; draw(true); } }, when(time(s.start))),
         s.problemCount > 0 && h("div", {}, h("button", { class: "link", onclick: () => problems(s) }, `${count(s.problemCount, "item")} could not be saved`)),
         s.notes?.map((n) => h("div", { class: "muted" }, n))),
       h("td", { class: "num" }, s.image ? "" : s.files.toLocaleString()), h("td", { class: "num" }, size(s.bytes)))))));
@@ -473,13 +473,15 @@ async function browse(box) {
     path.map((p, i) => [h("span", {}, "›"), h("button", { class: "link", onclick: go(path.slice(0, i + 1)) }, p)]));
 
   box.replaceChildren(crumbs, h("div", { class: "panel" },
-    h("div", { class: "row" }, h("button", { class: "primary", id: "restore-all", onclick: () => restoreDialog(snap, path) }, path.length ? "Restore this folder" : "Restore everything")),
+    h("div", { class: "row" }, h("button", { class: "primary", id: "restore-all", onclick: () => snap.image && !path.length ? imageDialog(snap) : restoreDialog(snap, path) },
+      path.length ? "Restore this folder" : snap.image ? "Restore the whole disk" : "Restore everything")),
+    snap.image && !path.length && h("p", { class: "muted" }, "Or open a drive to restore single files and folders. Only what they need is downloaded."),
     items.length ? h("table", {},
       h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, "Changed"), h("th", { class: "num" }, "Size"), h("th"))),
       h("tbody", {}, items.slice(0, 2000).map((i) => h("tr", {},
         h("td", { class: "name path" }, i.folder ? h("button", { class: "link folder", onclick: go([...path, i.name]) }, i.name + "\\") : i.name),
         h("td", { class: "num" }, i.folder ? "" : new Date(i.modified).toLocaleDateString()),
-        h("td", { class: "num" }, size(i.size)),
+        h("td", { class: "num" }, snap.image && i.folder && path.length ? "" : size(i.size)),
         h("td", { class: "act" }, h("button", { class: "link", "aria-label": `Restore ${i.name}`, onclick: () => restoreDialog(snap, snapIsFile(snap, items, i) ? [] : [...path, i.name]) }, "Restore"))))))
       : h("p", { class: "muted" }, "This folder is empty."),
     items.length > 2000 && h("p", { class: "muted" }, `Showing the first 2,000 of ${items.length.toLocaleString()} items.`)));
@@ -520,7 +522,7 @@ function imageDialog(snap) {
     const two = (n) => String(n).padStart(2, "0");
     const d = new Date(snap.start);
     return [
-      h("p", {}, `This writes the disk of ${snap.host}, as saved ${when(d)}, to a new virtual disk file. Double-click that file in Windows to open the disk and copy files from it. It needs about ${size(snap.bytes * 1.1)} of free space.`),
+      h("p", {}, `This writes the disk of ${snap.host}, as saved ${when(d)}, to a new virtual disk file. Double-click that file in Windows to open the disk. It needs about ${size(snap.bytes * 1.1)} of free space.`),
       h("p", { class: "warn" }, experimental),
       field("Into this new file", target),
       h("button", { type: "button", onclick: (e) => act(e.target, error, async () => {
@@ -552,7 +554,7 @@ function drawRestoreStatus() {
     r.running && h("progress", { max: Math.max(p.totalBytes, 1), value: p.bytes, "aria-label": "Restore progress" }),
     r.running ? h("div", { class: "muted" }, p.totalBytes ? `${done} of ${size(p.totalBytes)}` : "Opening the repository") : !r.error && h("div", {}, done),
     r.error && h("div", { class: "error" }, r.error),
-    r.problemCount > 0 && [h("div", { class: "warn" }, `${count(r.problemCount, "item was", "items were")} restored without all permissions or attributes:`), problemList(r.problems, r.problemCount)]),
+    r.problemCount > 0 && [h("div", { class: "warn" }, `${count(r.problemCount, "item was", "items were")} not restored, or without all permissions or attributes:`), problemList(r.problems, r.problemCount)]),
     h("div", { class: "row" },
       r.running ? h("button", { id: "cancel-restore", onclick: (e) => act(e.target, null, () => service("cancel-restore")) }, "Cancel") : [
         !r.error && h("button", { id: "open-target", onclick: (e) => act(e.target, null, () => backend("OpenFolder", target)) }, "Open folder"),

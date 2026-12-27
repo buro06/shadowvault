@@ -80,7 +80,8 @@ type Item struct {
 }
 
 // List returns what is in a folder of a snapshot, folders first. For a snapshot
-// of a single file, or if subpath is a file, it returns just that file.
+// of a single file, or if subpath is a file, it returns just that file. A system
+// image holds a folder for each of its NTFS drives, such as "C:".
 func (r *Repo) List(ctx context.Context, id, subpath string) ([]Item, error) {
 	man, err := snapshot.LoadSnapshot(ctx, r.rep, manifest.ID(id))
 	if err != nil {
@@ -88,7 +89,7 @@ func (r *Repo) List(ctx context.Context, id, subpath string) ([]Item, error) {
 	}
 
 	if toSnapshot(man).Image {
-		return nil, ErrImage
+		return r.listImage(ctx, man, subpath)
 	}
 
 	root, err := snapshotfs.SnapshotRoot(r.rep, man)
@@ -134,6 +135,12 @@ func (r *Repo) List(ctx context.Context, id, subpath string) ([]Item, error) {
 		items = append(items, i)
 	}
 
+	sortItems(items)
+
+	return items, nil
+}
+
+func sortItems(items []Item) {
 	slices.SortFunc(items, func(a, b Item) int {
 		if a.Folder != b.Folder {
 			if a.Folder {
@@ -145,8 +152,6 @@ func (r *Repo) List(ctx context.Context, id, subpath string) ([]Item, error) {
 
 		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 	})
-
-	return items, nil
 }
 
 // RestoreProgress is a running total.
@@ -165,8 +170,8 @@ type RestoreProgress struct {
 // whose metadata could not be fully restored; a failure to restore any file's
 // contents is an error. onProgress may be nil.
 //
-// For a system image, target is instead a new virtual disk file, and subpath
-// must be empty.
+// For a system image without a subpath, target is instead a new virtual disk
+// file. With one, problems include files that could not be restored at all.
 func (r *Repo) Restore(ctx context.Context, id, subpath, target string, onProgress func(RestoreProgress)) ([]Problem, error) {
 	ntfs.EnablePrivileges()
 
@@ -182,7 +187,7 @@ func (r *Repo) Restore(ctx context.Context, id, subpath, target string, onProgre
 
 	if toSnapshot(man).Image {
 		if subpath != "" {
-			return nil, ErrImage
+			return r.restoreImageFiles(ctx, man, subpath, target, onProgress)
 		}
 
 		return nil, r.restoreImage(ctx, man, target, onProgress)

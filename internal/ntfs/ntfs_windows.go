@@ -66,6 +66,9 @@ var (
 	reparseTags = map[uint32]bool{windows.IO_REPARSE_TAG_MOUNT_POINT: true, windows.IO_REPARSE_TAG_SYMLINK: true, tagAppAlias: true}
 )
 
+// IsLink reports whether a type of reparse point can be captured and restored.
+func IsLink(tag uint32) bool { return reparseTags[tag] }
+
 // EnablePrivileges turns on the backup and restore privileges, which let an
 // administrator read and write files regardless of their permissions. Accounts
 // that do not hold them are limited to what their permissions allow.

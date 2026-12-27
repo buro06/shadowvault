@@ -39,9 +39,6 @@ const (
 // uploads only itself. Partitions are cut from their start, so clusters line up.
 const imageSplitter = "FIXED-1M"
 
-// ErrImage means that an operation for files was used on a system image.
-var ErrImage = errors.New("this snapshot is a system image, which can only be restored as a whole")
-
 func (r *Repo) backupSystem(ctx context.Context, onProgress func(Progress)) (Snapshot, error) {
 	n, err := image.SystemDisk()
 	if err != nil {

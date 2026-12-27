@@ -196,13 +196,21 @@ func TestImage(t *testing.T) {
 	want := tree(t, `U:\files`)
 	head, tail := ends(t, number, size)
 
-	// Files cannot be taken out of an image, only the whole of it.
-	if _, err := r.List(t.Context(), second.ID, ""); !errors.Is(err, ErrImage) {
-		t.Errorf("browse an image: %v", err)
+	// Single files, without restoring the whole disk.
+	if items, err := r.List(t.Context(), second.ID, ""); err != nil || len(items) != 2 || items[0].Name != "U:" || items[1].Name != "Partition 4" {
+		t.Errorf("drives in the image: %+v, %v", items, err)
 	}
 
-	if _, err := r.Restore(t.Context(), second.ID, "files", restored, nil); !errors.Is(err, ErrImage) {
-		t.Errorf("restore a part of an image: %v", err)
+	if items, err := r.List(t.Context(), second.ID, `u:\FILES`); err != nil || len(items) != len(want)-1 {
+		t.Errorf("%d items in a folder, %v; want %d", len(items), err, len(want)-1)
+	}
+
+	part := filepath.Join(dir, "part")
+	if problems, err := r.Restore(t.Context(), second.ID, `u:\files`, part, nil); err != nil || len(problems) > 0 {
+		t.Errorf("restore a folder: %v, %v", problems, err)
+	} else {
+		requireSameTree(t, want, tree(t, part))
+		requireContents(t, filepath.Join(part, "notes.txt:stream"), "in a stream")
 	}
 
 	if _, err := r.Restore(t.Context(), second.ID, "", dir, nil); err == nil || !strings.Contains(err.Error(), ".vhdx") {

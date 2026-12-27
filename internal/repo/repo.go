@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	kopia "github.com/kopia/kopia/repo"
 	"github.com/kopia/kopia/repo/blob/sftp"
@@ -56,6 +57,9 @@ type Repo struct {
 
 	// shadow makes a shadow copy; tests replace it to simulate failures.
 	shadow func(ctx context.Context, path string) (shadowCopy, error)
+
+	browsedMu sync.Mutex
+	browsed   *imageFiles // the image that was looked into last
 }
 
 // shadowCopy is a vss.Shadow that tests can interfere with.
@@ -218,6 +222,10 @@ func (r *Repo) refresh(ctx context.Context) error {
 
 // Close releases the repository.
 func (r *Repo) Close(ctx context.Context) error {
+	r.browsedMu.Lock()
+	r.closeBrowsed()
+	r.browsedMu.Unlock()
+
 	return r.rep.Close(ctx)
 }
 
