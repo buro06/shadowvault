@@ -6,87 +6,53 @@ import (
 	"crypto/rand"
 	"encoding/pem"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
+
+	"shadowvault/internal/sftptest"
 )
 
 // passwordServer is an SFTP server in memory that takes only a password.
 func passwordServer(t *testing.T, user, password string) SFTP {
 	t.Helper()
 
-	_, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
+	port, key := sftptest.Serve(t, user, password)
+
+	return SFTP{Host: "127.0.0.1", Port: port, User: user, Password: password, Path: "/repository", HostKeys: []string{key}}
+}
+
+func TestBrowse(t *testing.T) {
+	ctx := t.Context()
+	dst := passwordServer(t, "someone", "ssh-secret")
+	dst.Path = "/backups/pc"
+
+	if err := Create(ctx, dst, Local{ConfigFile: filepath.Join(t.TempDir(), "repo.config")}, "repo-secret"); err != nil {
 		t.Fatal(err)
 	}
 
-	signer, err := ssh.NewSignerFromKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	cfg := &ssh.ServerConfig{PasswordCallback: func(c ssh.ConnMetadata, p []byte) (*ssh.Permissions, error) {
-		if c.User() == user && string(p) == password {
-			return nil, nil
+	for dir, want := range map[string]Listing{
+		"":            {Path: "/", Folders: []Folder{{Name: "backups"}}},
+		"/backups/":   {Path: "/backups", Folders: []Folder{{Name: "pc", Repository: true}}},
+		"/backups/pc": {Path: "/backups/pc", Repository: true},
+	} {
+		got, err := dst.Browse(ctx, dir)
+		if err != nil || got.Path != want.Path || got.Repository != want.Repository || !want.Repository && !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: %+v, %v", dir, got, err)
 		}
-
-		return nil, errors.New("denied")
-	}}
-	cfg.AddHostKey(signer)
-
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
 	}
 
-	t.Cleanup(func() { l.Close() }) //nolint:errcheck
+	if _, err := dst.Browse(ctx, "/other"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing folder: %v", err)
+	}
 
-	files := sftp.InMemHandler()
-
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-
-			go func() {
-				_, channels, requests, err := ssh.NewServerConn(c, cfg)
-				if err != nil {
-					return
-				}
-
-				go ssh.DiscardRequests(requests)
-
-				for ch := range channels {
-					ch, requests, err := ch.Accept()
-					if err != nil {
-						return
-					}
-
-					go func() {
-						for r := range requests {
-							r.Reply(r.Type == "subsystem", nil) //nolint:errcheck
-						}
-					}()
-					go func() {
-						sftp.NewRequestServer(ch, files).Serve() //nolint:errcheck
-						ch.Close()                               //nolint:errcheck // clients wait for this
-					}()
-				}
-			}()
-		}
-	}()
-
-	return SFTP{
-		Host: "127.0.0.1", Port: l.Addr().(*net.TCPAddr).Port, User: user, Password: password, Path: "/repository",
-		HostKeys: []string{strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))},
+	dst.Password = "other"
+	if err := dst.Check(ctx); !errors.Is(err, ErrLogin) {
+		t.Errorf("wrong SSH password: %v", err)
 	}
 }
 

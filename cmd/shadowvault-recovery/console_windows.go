@@ -18,6 +18,11 @@ import (
 // errQuit means that the user wants to stop.
 var errQuit = errors.New("stopped")
 
+// errBack means that the user wants to go back to the previous question.
+var errBack = errors.New("back")
+
+const back = "<"
+
 var input = bufio.NewReader(os.Stdin)
 
 func say(format string, a ...any) { fmt.Printf(format+"\n", a...) }
@@ -32,7 +37,7 @@ func errorText(err error) string {
 	return err.Error()
 }
 
-// ask reads a line. Ctrl+C ends the input.
+// ask reads a line. Ctrl+C ends the input, and < goes back.
 func ask(question string) (string, error) {
 	fmt.Print(question + ": ")
 
@@ -41,7 +46,15 @@ func ask(question string) (string, error) {
 		return "", errQuit
 	}
 
-	return strings.TrimSpace(s), nil
+	return answer(strings.TrimSpace(s))
+}
+
+func answer(s string) (string, error) {
+	if s == back {
+		return "", errBack
+	}
+
+	return s, nil
 }
 
 // choose asks until the answer is valid. An empty answer means the preset.
@@ -105,7 +118,7 @@ func secret(question string) (string, error) {
 		return "", errQuit
 	}
 
-	return string(b), nil
+	return answer(string(b))
 }
 
 // installer reports whether this is Windows installation or recovery media.
@@ -163,12 +176,12 @@ func network(ctx context.Context) error {
 
 			return nil
 		})
-		if err != nil {
+		if err != nil && !errors.Is(err, errBack) {
 			return err
 		}
 
 		if strings.EqualFold(s, "d") {
-			if err := loadDriver(); err != nil {
+			if err := loadDriver(); err != nil && !errors.Is(err, errBack) {
 				return err
 			}
 		}
@@ -205,17 +218,19 @@ func addresses() (found []string) {
 // loadDriver adds a driver to this running installation media only.
 func loadDriver() error {
 	name, err := choose(`Full name of the driver's .inf file, such as E:\net\driver.inf`, "", func(s string) error {
-		if !strings.EqualFold(s[max(0, len(s)-4):], ".inf") {
+		if s = unquote(s); !strings.EqualFold(s[max(0, len(s)-4):], ".inf") {
 			return errors.New("the name must end in .inf")
 		}
 
-		_, err := os.Stat(s)
+		_, err := os.Stat(unquote(s))
 
 		return err
 	})
 	if err != nil {
 		return err
 	}
+
+	name = unquote(name)
 
 	if !installer() {
 		say("Drivers can only be loaded on installation media.")
@@ -233,3 +248,6 @@ func loadDriver() error {
 
 	return nil
 }
+
+// unquote allows names of files to be typed with quotes.
+func unquote(s string) string { return strings.Trim(s, `"`) }

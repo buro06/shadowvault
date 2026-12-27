@@ -10,12 +10,15 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	kopia "github.com/kopia/kopia/repo"
 	"github.com/kopia/kopia/repo/blob/sftp"
+	pkgsftp "github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -122,29 +125,117 @@ func (s SFTP) clientConfig() (*ssh.ClientConfig, error) {
 	}, nil
 }
 
-// Check logs in once to confirm the pinned host keys and the credentials.
-func (s SFTP) Check(ctx context.Context) error {
+// ErrLogin means that the server refused the user name, password or key.
+var ErrLogin = errors.New("the server refused this sign-in")
+
+// dial logs in. The connection ends after the time limit at the latest.
+func (s SFTP) dial(ctx context.Context, limit time.Duration) (*ssh.Client, error) {
 	cfg, err := s.clientConfig()
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	conn, err := (&net.Dialer{Timeout: dialTimeout}).DialContext(ctx, "tcp", s.addr())
 	if err != nil {
-		return err
-	}
-	defer conn.Close() //nolint:errcheck
-
-	if err := conn.SetDeadline(time.Now().Add(dialTimeout)); err != nil {
-		return err
+		return nil, err
 	}
 
-	c, _, _, err := ssh.NewClientConn(conn, s.addr(), cfg)
+	if err := conn.SetDeadline(time.Now().Add(limit)); err != nil {
+		return nil, errors.Join(err, conn.Close())
+	}
+
+	c, channels, requests, err := ssh.NewClientConn(conn, s.addr(), cfg)
 	if err != nil {
-		return fmt.Errorf("SSH login to %s: %w", s.addr(), err)
+		conn.Close() //nolint:errcheck
+
+		// The library has no error value for this.
+		if strings.Contains(err.Error(), "unable to authenticate") {
+			err = fmt.Errorf("%w: %w", ErrLogin, err)
+		}
+
+		return nil, fmt.Errorf("SSH login to %s: %w", s.addr(), err)
+	}
+
+	return ssh.NewClient(c, channels, requests), nil
+}
+
+// Check logs in once to confirm the pinned host keys and the credentials.
+func (s SFTP) Check(ctx context.Context) error {
+	c, err := s.dial(ctx, dialTimeout)
+	if err != nil {
+		return err
 	}
 
 	return c.Close()
+}
+
+// Folder is a folder on the server.
+type Folder struct {
+	Name       string
+	Repository bool // holds a repository
+}
+
+// Listing is what a folder on the server holds, without hidden folders.
+type Listing struct {
+	Path       string
+	Repository bool
+	Folders    []Folder
+}
+
+// Browse lists a folder on the server; "" is the one that the user starts in.
+func (s SFTP) Browse(ctx context.Context, dir string) (l Listing, err error) {
+	conn, err := s.dial(ctx, time.Minute)
+	if err != nil {
+		return l, err
+	}
+	defer conn.Close() //nolint:errcheck
+
+	c, err := pkgsftp.NewClient(conn)
+	if err != nil {
+		return l, err
+	}
+	defer c.Close() //nolint:errcheck
+
+	if dir == "" {
+		dir = "."
+	}
+
+	if l.Path, err = c.RealPath(dir); err != nil {
+		return l, err
+	}
+
+	holds := func(dir string) bool {
+		_, err := c.Stat(path.Join(dir, "kopia.repository.f"))
+		return err == nil
+	}
+
+	if l.Repository = holds(l.Path); l.Repository {
+		return l, nil
+	}
+
+	entries, err := c.ReadDir(l.Path)
+	if err != nil {
+		return l, err
+	}
+
+	for _, e := range entries {
+		full := path.Join(l.Path, e.Name())
+
+		// Links to folders count too.
+		if e.Mode()&os.ModeSymlink != 0 {
+			if e, err = c.Stat(full); err != nil {
+				continue
+			}
+		}
+
+		if e.IsDir() && !strings.HasPrefix(path.Base(full), ".") {
+			l.Folders = append(l.Folders, Folder{Name: path.Base(full), Repository: holds(full)})
+		}
+	}
+
+	slices.SortFunc(l.Folders, func(a, b Folder) int { return strings.Compare(a.Name, b.Name) })
+
+	return l, nil
 }
 
 // HostKey is one of a server's SSH host keys.

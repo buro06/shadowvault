@@ -76,8 +76,8 @@ restored. `shadowvault <command> -h` lists the options.
 
 ### System images (experimental)
 
-Starting a computer from a restored image has not been tested yet, so do not rely
-on images alone. See "Recovery" for restoring one to a disk.
+A virtual machine has started from a restored image, but no physical computer has
+yet, so do not rely on images alone. See "Recovery" for restoring one to a disk.
 
     shadowvault backup -system-image
     shadowvault restore <snapshot> D:\restored\pc.vhdx
@@ -136,13 +136,14 @@ remember the password: a recovery always needs it.
 2. Start the computer from it. At the first screen press Shift+F10 (on some
    laptops Shift+Fn+F10), and type `D:\shadowvault-recovery`. If it is not on D,
    try other letters.
-3. Choose the recovery file, or type the server's details and use an SSH password
-   or key file. Then choose the image and the disk, and type `ERASE` and the
-   disk's number.
+3. Choose the recovery file, or type the server's details, use an SSH password or
+   key file, and pick the repository's folder from a list. Then choose the image
+   and the disk, and type `ERASE` and the disk's number. After a mistake the same
+   question comes again, and `<` goes back to the previous one.
 
 - **Everything on the chosen disk is lost.** Only blank disks are accepted, unless
-  the program is started with `-disk 1 -force`, for example, for disk 1. It still
-  shows what is on it and asks once. Numbers can differ from those in Windows.
+  you answer `FORCE 1`, for example, for disk 1, or start the program with
+  `-disk 1 -force`. It still shows what is on it and asks once. Numbers can differ from those in Windows.
 - The disk must have room for the original's partitions, and the same sector size.
 - All that was written is read back and compared. If anything goes wrong, or the
   power goes, the disk has no partition table rather than an incomplete Windows.
