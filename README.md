@@ -270,7 +270,7 @@ To build the programs into `dist\amd64` (or `-Arch arm64`), on Windows:
 
 To make the two downloads, each with a `.sha256` checksum, in `dist`:
 
-    powershell -ExecutionPolicy Bypass -File scripts\release-installer.ps1 -Version 0.9.2
+    powershell -ExecutionPolicy Bypass -File scripts\release-installer.ps1 -Version 0.9.3
     powershell -ExecutionPolicy Bypass -File scripts\release-recovery.ps1
 
 The first needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`).
