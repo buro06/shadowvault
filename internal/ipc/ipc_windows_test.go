@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -99,6 +101,50 @@ func TestCall(t *testing.T) {
 
 	if err := call(short, pipe, me, "wait", nil, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("waiting call: %v, want the deadline", err)
+	}
+}
+
+// The pipe has no buffer, so a request is only sent once the server has read all
+// of it. If the server left a byte unread, both sides would wait for each other.
+func TestRequestsOfEveryLength(t *testing.T) {
+	pipe := startServer(t)
+	me := uint32(os.Getpid())
+
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		bad  []string
+		slot = make(chan struct{}, 16)
+	)
+
+	for n := range 2100 {
+		slot <- struct{}{}
+
+		wg.Go(func() {
+			defer func() { <-slot }()
+
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+
+			want := strings.Repeat("x", n)
+
+			var got string
+			if err := call(ctx, pipe, me, "echo", want, &got); err != nil || got != want {
+				raw, _ := json.Marshal(want)
+				req, _ := json.Marshal(request{Method: "echo", Params: raw})
+
+				mu.Lock()
+				defer mu.Unlock()
+
+				bad = append(bad, fmt.Sprintf("%d bytes: %v", len(req), err))
+			}
+		})
+	}
+
+	wg.Wait()
+
+	if len(bad) > 0 {
+		t.Errorf("%d requests failed:\n%s", len(bad), strings.Join(bad, "\n"))
 	}
 }
 

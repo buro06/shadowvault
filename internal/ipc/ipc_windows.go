@@ -154,6 +154,14 @@ func call(ctx context.Context, pipe string, pid uint32, method string, params, r
 		return err
 	}
 
+	// Nothing may follow the JSON value, not even the line break that
+	// json.Encoder adds: the server stops reading where the value ends, and
+	// Write returns only when everything has been read.
+	data, err := json.Marshal(request{Method: method, Params: raw})
+	if err != nil {
+		return err
+	}
+
 	conn, err := winio.DialPipeContext(ctx, pipe)
 	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 		return errors.New("only administrators can control the service; run as administrator")
@@ -169,8 +177,8 @@ func call(ctx context.Context, pipe string, pid uint32, method string, params, r
 		return err
 	}
 
-	if err := json.NewEncoder(conn).Encode(request{Method: method, Params: raw}); err != nil {
-		return err
+	if _, err := conn.Write(data); err != nil {
+		return fmt.Errorf("send the request to the service: %w", err)
 	}
 
 	var rep reply
