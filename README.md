@@ -55,6 +55,9 @@ app is open.
 
 - Closing the window leaves the tray icon; its menu has Quit. Windows 11 puts new
   tray icons behind the `^` arrow until they are dragged out.
+- Under Backups it shows how much the repository takes up on the server and how
+  much is free there, with a warning when the server is nearly full. Servers
+  without the `statvfs` extension do not tell what is free, and are not checked.
 - It shows a notification when a backup starts to fail, not at every retry.
 - The tray icon appears when you sign in. A new installation turns this on for the
   user who installs; "Show it when I sign in" under Settings turns it off, and
@@ -124,6 +127,9 @@ with full rights over the computer.
   and at every scheduled time. Folders that were already saved are not repeated.
 - Old snapshots are removed according to `retention` about once a day, after a
   backup.
+- If less than 1 GB is free on the server, a backup fails without uploading
+  anything. Old snapshots are then removed according to `retention` even without
+  a new backup, but never beyond it to make room.
 - The computer does not go to sleep by itself during a backup.
 - Stopping the service or shutting down interrupts a backup. It starts again two
   minutes after the service does, and does not upload the same data twice.
@@ -270,7 +276,7 @@ To build the programs into `dist\amd64` (or `-Arch arm64`), on Windows:
 
 To make the two downloads, each with a `.sha256` checksum, in `dist`:
 
-    powershell -ExecutionPolicy Bypass -File scripts\release-installer.ps1 -Version 0.9.3
+    powershell -ExecutionPolicy Bypass -File scripts\release-installer.ps1 -Version 0.9.4
     powershell -ExecutionPolicy Bypass -File scripts\release-recovery.ps1
 
 The first needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`).

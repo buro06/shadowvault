@@ -313,7 +313,12 @@ func Destination(local Local) (SFTP, error) {
 		return SFTP{}, errors.New("the destination is not an SFTP server")
 	}
 
-	dst := SFTP{Host: o.Host, Port: o.Port, User: o.Username, KeyFile: o.Keyfile, Path: o.Path}
+	return fromOptions(o), nil
+}
+
+// fromOptions is the reverse of options.
+func fromOptions(o *sftp.Options) SFTP {
+	dst := SFTP{Host: o.Host, Port: o.Port, User: o.Username, KeyFile: o.Keyfile, Path: o.Path, Password: o.Password, Key: o.KeyData}
 
 	for line := range strings.Lines(o.KnownHostsData) {
 		if _, key, ok := strings.Cut(strings.TrimSpace(line), " "); ok {
@@ -321,7 +326,7 @@ func Destination(local Local) (SFTP, error) {
 		}
 	}
 
-	return dst, nil
+	return dst
 }
 
 // CheckDestination logs in to the server this machine was connected to. Opening

@@ -41,6 +41,7 @@ const (
 	CancelRestore = "cancel-restore" //
 	Retention     = "retention"      // -> repo.Retention
 	SetRetention  = "set-retention"  // repo.Retention
+	Usage         = "usage"          // -> repo.Usage
 	RecoveryFile  = "recovery-file"  // the repository password -> []byte
 )
 

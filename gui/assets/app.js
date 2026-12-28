@@ -108,6 +108,7 @@ async function refresh() {
     state = message(err);
   }
   draw();
+  if ($("usage")) loadUsage();
 }
 
 async function poll() {
@@ -290,7 +291,40 @@ function backupsView() {
     !status.hasPassword && passwordNeeded(),
     status.pruneError && h("div", { class: "error" }, "Old snapshots could not be removed: " + status.pruneError),
     jobs.length ? jobs.map(jobCard) : h("div", { class: "panel" }, h("h3", {}, "Nothing is backed up yet"), h("p", {}, "Add a backup to choose folders and how often to save them.")),
+    h("section", { class: "panel", id: "usage" }, usageLines()),
   ].flat().filter(Boolean);
+}
+
+// Measuring takes the service a while, so it is done after backups and otherwise
+// only now and then.
+let usage = { server: "", key: "", until: 0, busy: false, data: null, error: "" };
+
+async function loadUsage() {
+  const server = JSON.stringify(status.destination);
+  const key = JSON.stringify([server, status.lastPrune, status.jobs.map((j) => j.state.lastEnd)]);
+  if (usage.busy || (key === usage.key && Date.now() < usage.until)) return;
+  const mine = usage = { server, key, until: 0, busy: true, data: server === usage.server ? usage.data : null, error: "" };
+  try {
+    mine.data = await service("usage");
+    mine.until = Date.now() + 10 * 60e3;
+  } catch (err) {
+    mine.error = message(err);
+    mine.until = Date.now() + 60e3;
+  }
+  mine.busy = false;
+  // By now the user may have gone to another page or server.
+  if (JSON.stringify(status?.destination) === server) $("usage")?.replaceChildren(...usageLines());
+}
+
+function usageLines() {
+  const u = usage.server === JSON.stringify(status.destination) ? usage.data : null;
+  return [
+    h("h3", {}, "Backup server"),
+    u && u.total > 0 && h("progress", { max: u.total, value: u.total - u.free, "aria-label": "Space used on the server" }),
+    u && h("div", {}, `Backups take up ${size(u.stored)}` + (u.total > 0 ? `, ${size(u.free)} free of ${size(u.total)}` : "")),
+    u?.low && h("div", { class: "warn" }, "The server is nearly full. Free some space there, or keep fewer snapshots under Settings."),
+    usage.error ? h("div", { class: "warn" }, "The space on the server could not be checked: " + usage.error) : !u && h("div", { class: "muted" }, "Measuring…"),
+  ].filter(Boolean);
 }
 
 function passwordNeeded() {

@@ -250,11 +250,29 @@ func (c *Controller) Handle(_ context.Context, method string, params json.RawMes
 		return with(params, func(p repo.Retention) (none, error) {
 			return withRepo(c, true, func(r *repo.Repo) (none, error) { return none{}, r.SetRetention(ctx, p) })
 		})
+	case ipc.Usage:
+		return usage(ctx)
 	case ipc.RecoveryFile:
 		return with(params, c.recoveryFile)
 	default:
 		return nil, fmt.Errorf("the service does not know %q; is it an older version?", method)
 	}
+}
+
+// usage does not use the open repository: measuring a big one takes a while, and
+// browsing should go on meanwhile.
+func usage(ctx context.Context) (repo.Usage, error) {
+	local, err := config.Existing()
+	if err != nil {
+		return repo.Usage{}, err
+	}
+
+	dst, err := repo.Destination(local)
+	if err != nil {
+		return repo.Usage{}, err
+	}
+
+	return dst.Usage(ctx)
 }
 
 func (c *Controller) status() Status {

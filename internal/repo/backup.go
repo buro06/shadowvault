@@ -111,7 +111,26 @@ type Progress struct {
 // cannot be read or the snapshot cannot be saved. onProgress may be nil.
 //
 // If path is image.System, Backup saves the whole disk that holds Windows.
+//
+// It fails with ErrNoSpace if the server is full before or after trying. How much
+// a backup will upload cannot be known beforehand.
 func (r *Repo) Backup(ctx context.Context, path string, onProgress func(Progress)) (Snapshot, error) {
+	if err := r.checkSpace(ctx); err != nil {
+		return Snapshot{}, err
+	}
+
+	s, err := r.backup(ctx, path, onProgress)
+	if err != nil && ctx.Err() == nil {
+		// Servers report a full disk only as a "failure".
+		if full := r.checkSpace(ctx); full != nil {
+			err = fmt.Errorf("%w (%w)", full, err)
+		}
+	}
+
+	return s, err
+}
+
+func (r *Repo) backup(ctx context.Context, path string, onProgress func(Progress)) (Snapshot, error) {
 	ntfs.EnablePrivileges()
 
 	if path == image.System {

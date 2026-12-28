@@ -29,6 +29,9 @@ const (
 	// pruneInterval is under a day, so that a daily backup finishing slightly
 	// earlier than yesterday's still prunes.
 	pruneInterval = 20 * time.Hour
+	// Freeing space takes two cleanups some hours apart, so a full server gets
+	// them more often.
+	pruneIntervalFull = 6 * time.Hour
 
 	// A server that stops answering without closing the connection could block
 	// a job, and with it all others, forever. A job is cancelled when nothing
@@ -385,11 +388,18 @@ func (a *Agent) backup(ctx context.Context, j config.Job, res result) result {
 
 	res.err = errors.Join(errs...)
 
+	// Without a new backup there is nothing new to remove, but a full server
+	// would stay full if cleaning up waited for one.
+	full, interval := errors.Is(res.err, repo.ErrNoSpace), pruneInterval
+	if full {
+		interval = pruneIntervalFull
+	}
+
 	a.mu.Lock()
-	due := time.Since(a.state.LastPrune) > pruneInterval || a.state.LastPrune.After(time.Now())
+	due := time.Since(a.state.LastPrune) > interval || a.state.LastPrune.After(time.Now())
 	a.mu.Unlock()
 
-	if !due || !saved || ctx.Err() != nil {
+	if !due || !saved && !full || ctx.Err() != nil {
 		return res
 	}
 

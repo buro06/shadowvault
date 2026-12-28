@@ -304,6 +304,43 @@ func TestPruneOnceADay(t *testing.T) {
 	run(2, "a day later")
 }
 
+func TestPruneWhenServerIsFull(t *testing.T) {
+	t.Setenv("SHADOWVAULT_HOME", t.TempDir())
+
+	f := &fakeRepo{}
+	a := newAgent(t, f)
+	j := save(t, a, "by hand", schedule.Schedule{}, pathA)
+
+	for _, c := range []struct {
+		err  error
+		last time.Duration
+		want int
+	}{
+		{errors.New("broken"), 21 * time.Hour, 0},
+		{repo.ErrNoSpace, 5 * time.Hour, 0},
+		{repo.ErrNoSpace, 7 * time.Hour, 1},
+	} {
+		f.set(func() { f.pruned, f.fail = 0, map[string]error{pathA: c.err} })
+		a.mu.Lock()
+		a.state.LastPrune = time.Now().Add(-c.last)
+		a.mu.Unlock()
+
+		if err := a.RunNow(t.Context(), j.ID); err != nil {
+			t.Fatal(err)
+		}
+
+		a.wg.Wait()
+
+		if f.pruned != c.want {
+			t.Errorf("%v, last cleanup %s ago: pruned %d times, want %d", c.err, c.last, f.pruned, c.want)
+		}
+
+		if st := a.Status().Jobs[0].State; st.Error == "" {
+			t.Errorf("%v: not reported", c.err)
+		}
+	}
+}
+
 func TestStopAndCancel(t *testing.T) {
 	t.Setenv("SHADOWVAULT_HOME", t.TempDir())
 
